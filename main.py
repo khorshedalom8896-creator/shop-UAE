@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
@@ -17,6 +17,7 @@ app = FastAPI(title="Shop UAE API", version="1.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "https://shop-uae-khorshed-8896.netlify.app",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://192.168.1.32:5173",
@@ -61,30 +62,79 @@ def record_movement(
     return entry
 
 
+def _to_float(v: Any, default: float = 0.0) -> float:
+    if v is None or v == "":
+        return default
+    try:
+        val = float(v)
+        return val if val >= 0 else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _to_int(v: Any, default: Optional[int] = None) -> Optional[int]:
+    if v is None or v == "":
+        return default
+    try:
+        val = int(float(v))
+        return val if val >= 0 else (default if default is not None else 0)
+    except (ValueError, TypeError):
+        return default
+
+
 class ProductCreate(BaseModel):
     name: str = Field(..., min_length=1)
-    price: float = Field(default=0, ge=0)
-    selling_price: Optional[float] = Field(default=None, ge=0)
-    purchase_price: Optional[float] = Field(default=0, ge=0)
-    stock: Optional[int] = Field(default=None, ge=0)
-    opening_stock: Optional[int] = Field(default=None, ge=0)
+    price: Any = 0
+    selling_price: Any = None
+    purchase_price: Any = 0
+    stock: Any = None
+    opening_stock: Any = None
     sku: Optional[str] = None
     category: Optional[str] = None
     description: Optional[str] = None
     image_url: Optional[str] = None
     helper_name: Optional[str] = "Helper"
 
+    @field_validator("price", "purchase_price", mode="before")
+    @classmethod
+    def parse_required_floats(cls, v: Any) -> float:
+        return _to_float(v, 0.0)
+
+    @field_validator("selling_price", mode="before")
+    @classmethod
+    def parse_optional_float(cls, v: Any) -> Optional[float]:
+        if v is None or v == "":
+            return None
+        return _to_float(v, 0.0)
+
+    @field_validator("stock", "opening_stock", mode="before")
+    @classmethod
+    def parse_optional_ints(cls, v: Any) -> Optional[int]:
+        return _to_int(v, None)
+
 
 class ProductUpdate(BaseModel):
     name: Optional[str] = None
-    price: Optional[float] = Field(default=None, ge=0)
-    selling_price: Optional[float] = Field(default=None, ge=0)
-    purchase_price: Optional[float] = Field(default=None, ge=0)
-    stock: Optional[int] = Field(default=None, ge=0)
+    price: Any = None
+    selling_price: Any = None
+    purchase_price: Any = None
+    stock: Any = None
     sku: Optional[str] = None
     category: Optional[str] = None
     description: Optional[str] = None
     image_url: Optional[str] = None
+
+    @field_validator("price", "selling_price", "purchase_price", mode="before")
+    @classmethod
+    def parse_update_floats(cls, v: Any) -> Optional[float]:
+        if v is None or v == "":
+            return None
+        return _to_float(v, 0.0)
+
+    @field_validator("stock", mode="before")
+    @classmethod
+    def parse_update_int(cls, v: Any) -> Optional[int]:
+        return _to_int(v, None)
 
 
 class SaleItem(BaseModel):
