@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 
-const API_BASE = "http://10.255.254.184:8000";
+const API_BASE = "http://192.168.1.32:8000";
 
 export default function App() {
   const [activeTab, setActiveTab] = useState("sales");
@@ -386,6 +386,19 @@ export default function App() {
     }
   }, [activeTab]);
 
+  const totalReceived = products.reduce(
+    (sum, p) => sum + Number(p.received_qty ?? p.stock_quantity ?? 0),
+    0
+  );
+  const totalSold = products.reduce(
+    (sum, p) => sum + Number(p.sold_qty ?? 0),
+    0
+  );
+  const totalAvailable = products.reduce(
+    (sum, p) => sum + Number(p.stock_quantity ?? 0),
+    0
+  );
+
   // Modern UI styles
   const pageStyle = {
     minHeight: "100vh",
@@ -527,6 +540,64 @@ export default function App() {
             }}
           >
             Products: {products.length} | Sales: {sales.length}
+          </div>
+        </div>
+
+        {/* Stock Summary Bar */}
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(3, 1fr)",
+            gap: "10px",
+            marginBottom: "16px",
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: "#eff6ff",
+              border: "1px solid #bfdbfe",
+              padding: "12px 14px",
+              borderRadius: "14px",
+            }}
+          >
+            <div style={{ fontSize: "12px", fontWeight: "700", color: "#1d4ed8" }}>
+              Received Stock
+            </div>
+            <div style={{ fontSize: "20px", fontWeight: "800", marginTop: "2px" }}>
+              {totalReceived} pcs
+            </div>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: "#fef2f2",
+              border: "1px solid #fecaca",
+              padding: "12px 14px",
+              borderRadius: "14px",
+            }}
+          >
+            <div style={{ fontSize: "12px", fontWeight: "700", color: "#b91c1c" }}>
+              Sold Stock
+            </div>
+            <div style={{ fontSize: "20px", fontWeight: "800", marginTop: "2px" }}>
+              {totalSold} pcs
+            </div>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: "#f0fdf4",
+              border: "1px solid #bbf7d0",
+              padding: "12px 14px",
+              borderRadius: "14px",
+            }}
+          >
+            <div style={{ fontSize: "12px", fontWeight: "700", color: "#15803d" }}>
+              Available Stock
+            </div>
+            <div style={{ fontSize: "20px", fontWeight: "800", marginTop: "2px" }}>
+              {totalAvailable} pcs
+            </div>
           </div>
         </div>
 
@@ -866,6 +937,8 @@ export default function App() {
                     <th style={thStyle}>Name</th>
                     <th style={thStyle}>Cost</th>
                     <th style={thStyle}>Sell</th>
+                    <th style={thStyle}>Received</th>
+                    <th style={thStyle}>Sold</th>
                     <th style={thStyle}>Stock</th>
                     <th style={thStyle}>Actions</th>
                   </tr>
@@ -896,6 +969,8 @@ export default function App() {
                       </td>
                       <td style={tdStyle}>{p.purchase_price}</td>
                       <td style={tdStyle}>{p.selling_price}</td>
+                      <td style={tdStyle}>{p.received_qty ?? p.stock_quantity}</td>
+                      <td style={tdStyle}>{p.sold_qty ?? 0}</td>
                       <td style={{ ...tdStyle, fontWeight: "700" }}>{p.stock_quantity}</td>
                       <td style={tdStyle}>
                         <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>

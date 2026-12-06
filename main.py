@@ -1,411 +1,323 @@
+import os
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
 
-from database import Base, SessionLocal, engine, get_db
-import models
-import schemas
-from security import hash_password
-
-UPLOAD_DIR = Path("uploads")
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="SHOP UAE API", version="0.2.0")
+app = FastAPI(title="Shop UAE API", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://192.168.1.32:5173",
         "*",
     ],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
+PRODUCTS_DB: List[Dict[str, Any]] = []
+SALES_DB: List[Dict[str, Any]] = []
+STOCK_MOVEMENTS_DB: List[Dict[str, Any]] = []
+NEXT_PRODUCT_ID = 1
+NEXT_MOVEMENT_ID = 1
+
+
+def record_movement(
+    product_id: int,
+    product_name: str,
+    movement_type: str,
+    quantity_change: int,
+    balance_after: int,
+    helper_name: Optional[str] = None,
+    note: Optional[str] = None,
+) -> Dict[str, Any]:
+    global NEXT_MOVEMENT_ID
+    entry = {
+        "id": NEXT_MOVEMENT_ID,
+        "product_id": product_id,
+        "product_name": product_name,
+        "movement_type": movement_type,
+        "quantity_change": quantity_change,
+        "balance_after": balance_after,
+        "helper_name": helper_name or "Helper",
+        "note": note or "",
+    }
+    NEXT_MOVEMENT_ID += 1
+    STOCK_MOVEMENTS_DB.insert(0, entry)
+    return entry
+
+
+class ProductCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+    price: float = Field(default=0, ge=0)
+    selling_price: Optional[float] = Field(default=None, ge=0)
+    purchase_price: Optional[float] = Field(default=0, ge=0)
+    stock: Optional[int] = Field(default=None, ge=0)
+    opening_stock: Optional[int] = Field(default=None, ge=0)
+    sku: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    helper_name: Optional[str] = "Helper"
+
+
+class ProductUpdate(BaseModel):
+    name: Optional[str] = None
+    price: Optional[float] = Field(default=None, ge=0)
+    selling_price: Optional[float] = Field(default=None, ge=0)
+    purchase_price: Optional[float] = Field(default=None, ge=0)
+    stock: Optional[int] = Field(default=None, ge=0)
+    sku: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+
+
+class SaleItem(BaseModel):
+    product_id: Any
+    quantity: int = Field(default=1, ge=1)
+
+
+class SaleCreate(BaseModel):
+    invoice_number: Optional[str] = None
+    customer_name: Optional[str] = None
+    payment_method: Optional[str] = "cash"
+    items: List[SaleItem] = Field(default_factory=list)
+    total: Optional[float] = Field(default=None, ge=0)
+    helper_name: Optional[str] = "Helper"
+
 
 class StockAdjustRequest(BaseModel):
     product_id: int
-    user_id: int | None = None
-    quantity_change: int = Field(..., ne=0)
-    movement_type: str = Field(default="manual_adjustment")
-    note: str | None = None
-
-
-class SaleItemInput(BaseModel):
-    product_id: int
-    quantity: int = Field(..., gt=0)
-
-
-class SaleCreateRequest(BaseModel):
-    invoice_number: str = Field(..., min_length=2, max_length=60)
-    salesman_id: int
-    customer_name: str | None = None
-    payment_method: str = Field(default="cash")
-    discount: float = Field(default=0.0, ge=0)
-    items: list[SaleItemInput] = Field(..., min_length=1)
-
-
-def seed_default_roles(db: Session) -> None:
-    default_roles = [
-        {"name": "Admin", "description": "Full system control, user management, and reports"},
-        {"name": "Salesman", "description": "Product view, sales entry, stock check, and image upload"},
-        {"name": "Helper", "description": "Product entry, stock update, and image upload"},
-    ]
-    for role_data in default_roles:
-        existing = db.query(models.Role).filter(models.Role.name == role_data["name"]).first()
-        if not existing:
-            db.add(models.Role(**role_data))
-    db.commit()
-
-
-@app.on_event("startup")
-def on_startup():
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        seed_default_roles(db)
-    finally:
-        db.close()
+    quantity_change: int
+    movement_type: Optional[str] = "helper_in"
+    helper_name: Optional[str] = "Helper"
+    note: Optional[str] = ""
 
 
 @app.get("/")
-def root():
-    return {"app": "SHOP UAE", "status": "running"}
+def root() -> Dict[str, Any]:
+    return {"status": "ok", "message": "Shop UAE backend is running"}
 
 
-@app.get("/roles", response_model=list[schemas.RoleResponse])
-def list_roles(db: Session = Depends(get_db)):
-    return db.query(models.Role).order_by(models.Role.id.asc()).all()
+@app.get("/health")
+def health() -> Dict[str, Any]:
+    return {"status": "ok"}
 
 
-@app.post("/users", response_model=schemas.UserResponse, status_code=status.HTTP_201_CREATED)
-def create_user(payload: schemas.UserCreate, db: Session = Depends(get_db)):
-    existing_email = db.query(models.User).filter(models.User.email == payload.email.lower()).first()
-    if existing_email:
-        raise HTTPException(status_code=400, detail="Email already registered")
+@app.get("/products")
+def list_products() -> List[Dict[str, Any]]:
+    return PRODUCTS_DB
 
-    role = db.query(models.Role).filter(models.Role.name == payload.role_name).first()
-    if not role:
-        raise HTTPException(status_code=400, detail="Invalid role_name. Use Admin, Salesman, or Helper")
 
-    new_user = models.User(
-        full_name=payload.full_name,
-        email=payload.email.lower(),
-        phone=payload.phone,
-        password_hash=hash_password(payload.password),
-        role_id=role.id,
-        is_active=True,
+@app.post("/products", status_code=201)
+def create_product(payload: ProductCreate) -> Dict[str, Any]:
+    global NEXT_PRODUCT_ID
+    final_stock = (
+        payload.stock
+        if payload.stock is not None
+        else (payload.opening_stock if payload.opening_stock is not None else 0)
     )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
+    final_price = (
+        payload.selling_price
+        if payload.selling_price is not None
+        else payload.price
+    )
+    item = {
+        "id": NEXT_PRODUCT_ID,
+        "name": payload.name.strip(),
+        "price": final_price,
+        "selling_price": final_price,
+        "purchase_price": payload.purchase_price or 0,
+        "stock": final_stock,
+        "stock_quantity": final_stock,
+        "received_qty": final_stock,
+        "sold_qty": 0,
+        "sku": payload.sku or f"SKU-{NEXT_PRODUCT_ID:03d}",
+        "category": payload.category or "",
+        "description": payload.description or "",
+        "image_url": payload.image_url,
+    }
+    NEXT_PRODUCT_ID += 1
+    PRODUCTS_DB.insert(0, item)
 
-    db.add(
-        models.AuditLog(
-            user_id=new_user.id,
-            action="USER_CREATED",
-            entity_type="user",
-            entity_id=str(new_user.id),
-            details=f"Created user {new_user.email} with role {role.name}",
+    if final_stock > 0:
+        record_movement(
+            product_id=item["id"],
+            product_name=item["name"],
+            movement_type="opening_stock",
+            quantity_change=final_stock,
+            balance_after=final_stock,
+            helper_name=payload.helper_name,
+            note="Initial / Opening stock",
         )
-    )
-    db.commit()
-    return new_user
+    return item
 
 
-@app.get("/users", response_model=list[schemas.UserResponse])
-def list_users(db: Session = Depends(get_db)):
-    return db.query(models.User).order_by(models.User.id.asc()).all()
+@app.patch("/products/{product_id}")
+@app.put("/products/{product_id}")
+def update_product(product_id: int, payload: ProductUpdate) -> Dict[str, Any]:
+    for item in PRODUCTS_DB:
+        if int(item["id"]) == int(product_id):
+            old_stock = int(item["stock"])
+            if payload.name is not None and payload.name.strip():
+                item["name"] = payload.name.strip()
+            if payload.selling_price is not None:
+                item["selling_price"] = payload.selling_price
+                item["price"] = payload.selling_price
+            elif payload.price is not None:
+                item["price"] = payload.price
+                item["selling_price"] = payload.price
+            if payload.purchase_price is not None:
+                item["purchase_price"] = payload.purchase_price
+            if payload.sku is not None:
+                item["sku"] = payload.sku
+            if payload.category is not None:
+                item["category"] = payload.category
+            if payload.description is not None:
+                item["description"] = payload.description
+            if payload.image_url is not None:
+                item["image_url"] = payload.image_url
 
-
-@app.post("/products", response_model=schemas.ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(payload: schemas.ProductCreate, db: Session = Depends(get_db)):
-    existing_sku = db.query(models.Product).filter(models.Product.sku == payload.sku.strip()).first()
-    if existing_sku:
-        raise HTTPException(status_code=400, detail="SKU already exists")
-
-    product = models.Product(
-        sku=payload.sku.strip(),
-        name=payload.name,
-        description=payload.description,
-        category_id=payload.category_id,
-        purchase_price=payload.purchase_price,
-        selling_price=payload.selling_price,
-        stock_quantity=payload.opening_stock,
-        low_stock_threshold=payload.low_stock_threshold,
-        is_active=True,
-    )
-    db.add(product)
-    db.commit()
-    db.refresh(product)
-
-    if payload.opening_stock > 0:
-        db.add(
-            models.StockMovement(
-                product_id=product.id,
-                movement_type="opening_stock",
-                quantity_change=payload.opening_stock,
-                balance_after=product.stock_quantity,
-                note="Opening stock on product creation",
-            )
-        )
-        db.commit()
-
-    return product
-
-
-@app.get("/products", response_model=list[schemas.ProductResponse])
-def list_products(db: Session = Depends(get_db)):
-    return (
-        db.query(models.Product)
-        .filter(models.Product.is_active == True)
-        .order_by(models.Product.id.desc())
-        .all()
-    )
-
-
-@app.patch("/products/{product_id}", response_model=schemas.ProductResponse)
-def update_product(
-    product_id: int,
-    name: str | None = Body(default=None),
-    sku: str | None = Body(default=None),
-    description: str | None = Body(default=None),
-    selling_price: float | None = Body(default=None),
-    purchase_price: float | None = Body(default=None),
-    low_stock_threshold: int | None = Body(default=None),
-    db: Session = Depends(get_db),
-):
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-
-    if sku is not None and sku.strip():
-        clean_sku = sku.strip()
-        duplicate_sku = (
-            db.query(models.Product)
-            .filter(models.Product.sku == clean_sku, models.Product.id != product_id)
-            .first()
-        )
-        if duplicate_sku:
-            raise HTTPException(status_code=400, detail="SKU already exists")
-        product.sku = clean_sku
-
-    if name is not None:
-        product.name = name
-    if description is not None:
-        product.description = description
-    if selling_price is not None:
-        product.selling_price = selling_price
-    if purchase_price is not None:
-        product.purchase_price = purchase_price
-    if low_stock_threshold is not None:
-        product.low_stock_threshold = low_stock_threshold
-
-    db.commit()
-    db.refresh(product)
-    return product
+            if payload.stock is not None and int(payload.stock) != old_stock:
+                diff = int(payload.stock) - old_stock
+                item["stock"] = int(payload.stock)
+                item["stock_quantity"] = int(payload.stock)
+                if diff > 0:
+                    item["received_qty"] = int(item.get("received_qty", 0)) + diff
+                record_movement(
+                    product_id=item["id"],
+                    product_name=item["name"],
+                    movement_type="edit_stock",
+                    quantity_change=diff,
+                    balance_after=int(item["stock"]),
+                    helper_name="Admin / Edit",
+                    note="Edited product stock",
+                )
+            return item
+    raise HTTPException(status_code=404, detail="Product not found")
 
 
 @app.delete("/products/{product_id}")
-def delete_product(product_id: int, db: Session = Depends(get_db)):
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-
-    product.is_active = False
-    db.commit()
-    return {"deleted": True, "product_id": product_id}
-
-
-@app.post("/products/{product_id}/images", status_code=status.HTTP_201_CREATED)
-async def upload_product_image(
-    product_id: int,
-    file: UploadFile = File(...),
-    uploaded_by: int | None = Form(default=None),
-    is_primary: bool = Form(default=False),
-    db: Session = Depends(get_db),
-):
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-
-    if uploaded_by is not None:
-        user = db.query(models.User).filter(models.User.id == uploaded_by).first()
-        if not user:
-            raise HTTPException(status_code=404, detail="Uploader user not found")
-
-    ext = Path(file.filename or "image.jpg").suffix.lower() or ".jpg"
-    unique_name = f"{uuid4().hex}{ext}"
-    file_path = UPLOAD_DIR / unique_name
-    content = await file.read()
-    file_path.write_bytes(content)
-
-    image_record = models.ProductImage(
-        product_id=product.id,
-        uploaded_by=uploaded_by,
-        image_url=f"/uploads/{unique_name}",
-        storage_path=str(file_path),
-        file_size_bytes=len(content),
-        is_primary=is_primary,
-    )
-    db.add(image_record)
-    db.commit()
-    db.refresh(image_record)
-
-    return {
-        "id": image_record.id,
-        "product_id": image_record.product_id,
-        "uploaded_by": image_record.uploaded_by,
-        "image_url": image_record.image_url,
-        "is_primary": image_record.is_primary,
-    }
-
-
-@app.post("/stock/adjust")
-def adjust_stock(payload: StockAdjustRequest, db: Session = Depends(get_db)):
-    product = db.query(models.Product).filter(models.Product.id == payload.product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-
-    new_stock = product.stock_quantity + payload.quantity_change
-    if new_stock < 0:
-        raise HTTPException(status_code=400, detail="Insufficient stock quantity")
-
-    product.stock_quantity = new_stock
-    movement = models.StockMovement(
-        product_id=product.id,
-        created_by=payload.user_id,
-        movement_type=payload.movement_type,
-        quantity_change=payload.quantity_change,
-        balance_after=new_stock,
-        note=payload.note,
-    )
-    db.add(movement)
-    db.commit()
-    db.refresh(movement)
-
-    return {
-        "movement_id": movement.id,
-        "product_id": product.id,
-        "created_by": payload.user_id,
-        "quantity_change": payload.quantity_change,
-        "new_stock_quantity": new_stock,
-        "movement_type": payload.movement_type,
-    }
+def delete_product(product_id: int) -> Dict[str, Any]:
+    for idx, item in enumerate(PRODUCTS_DB):
+        if int(item["id"]) == int(product_id):
+            deleted = PRODUCTS_DB.pop(idx)
+            return {"status": "deleted", "id": product_id, "name": deleted["name"]}
+    raise HTTPException(status_code=404, detail="Product not found")
 
 
 @app.get("/stock/movements")
-def list_stock_movements(db: Session = Depends(get_db)):
-    rows = db.query(models.StockMovement).order_by(models.StockMovement.id.desc()).all()
-    return [
-        {
-            "id": r.id,
-            "product_id": r.product_id,
-            "created_by": r.created_by,
-            "movement_type": r.movement_type,
-            "quantity_change": r.quantity_change,
-            "balance_after": r.balance_after,
-            "note": r.note,
-            "created_at": r.created_at,
-        }
-        for r in rows
-    ]
+def list_stock_movements() -> List[Dict[str, Any]]:
+    return STOCK_MOVEMENTS_DB
 
 
-@app.post("/sales", status_code=status.HTTP_201_CREATED)
-def create_sale(payload: SaleCreateRequest, db: Session = Depends(get_db)):
-    salesman = db.query(models.User).filter(models.User.id == payload.salesman_id).first()
-    if not salesman:
-        raise HTTPException(status_code=404, detail="Salesman not found")
+@app.post("/stock/adjust", status_code=201)
+def adjust_stock(payload: StockAdjustRequest) -> Dict[str, Any]:
+    for item in PRODUCTS_DB:
+        if int(item["id"]) == int(payload.product_id):
+            new_stock = int(item["stock"]) + int(payload.quantity_change)
+            if new_stock < 0:
+                raise HTTPException(status_code=400, detail="Stock cannot be negative")
+            item["stock"] = new_stock
+            item["stock_quantity"] = new_stock
+            if int(payload.quantity_change) > 0:
+                item["received_qty"] = int(item.get("received_qty", 0)) + int(
+                    payload.quantity_change
+                )
+            elif int(payload.quantity_change) < 0:
+                item["sold_qty"] = int(item.get("sold_qty", 0)) + abs(
+                    int(payload.quantity_change)
+                )
 
-    existing_invoice = db.query(models.Sale).filter(models.Sale.invoice_number == payload.invoice_number).first()
-    if existing_invoice:
-        raise HTTPException(status_code=400, detail="Invoice number already exists")
-
-    subtotal = 0.0
-    prepared_items: list[tuple[models.Product, int, float, float]] = []
-
-    for item in payload.items:
-        product = db.query(models.Product).filter(models.Product.id == item.product_id).first()
-        if not product or not product.is_active:
-            raise HTTPException(status_code=404, detail=f"Product {item.product_id} not found")
-        if product.stock_quantity < item.quantity:
-            raise HTTPException(status_code=400, detail=f"Not enough stock for {product.name}")
-
-        line_total = float(product.selling_price) * item.quantity
-        subtotal += line_total
-        prepared_items.append((product, item.quantity, float(product.selling_price), line_total))
-
-    total_amount = max(0.0, subtotal - payload.discount)
-
-    sale = models.Sale(
-        invoice_number=payload.invoice_number,
-        salesman_id=salesman.id,
-        customer_name=payload.customer_name,
-        payment_method=payload.payment_method,
-        subtotal=subtotal,
-        discount=payload.discount,
-        total_amount=total_amount,
-    )
-    db.add(sale)
-    db.flush()
-
-    for product, qty, unit_price, line_total in prepared_items:
-        product.stock_quantity -= qty
-        db.add(
-            models.SaleItem(
-                sale_id=sale.id,
-                product_id=product.id,
-                quantity=qty,
-                unit_price=unit_price,
-                line_total=line_total,
+            movement = record_movement(
+                product_id=item["id"],
+                product_name=item["name"],
+                movement_type=payload.movement_type or "helper_update",
+                quantity_change=int(payload.quantity_change),
+                balance_after=new_stock,
+                helper_name=payload.helper_name or "Helper",
+                note=payload.note or "",
             )
-        )
-        db.add(
-            models.StockMovement(
-                product_id=product.id,
-                created_by=salesman.id,
-                movement_type="sale",
-                quantity_change=-qty,
-                balance_after=product.stock_quantity,
-                note=f"Sold via invoice {payload.invoice_number}",
-            )
-        )
-
-    db.commit()
-    db.refresh(sale)
-
-    return {
-        "sale_id": sale.id,
-        "invoice_number": sale.invoice_number,
-        "salesman_id": sale.salesman_id,
-        "subtotal": sale.subtotal,
-        "discount": sale.discount,
-        "total_amount": sale.total_amount,
-    }
+            return {
+                "product_id": item["id"],
+                "product_name": item["name"],
+                "new_stock_quantity": new_stock,
+                "movement": movement,
+            }
+    raise HTTPException(status_code=404, detail="Product not found")
 
 
 @app.get("/sales")
-def list_sales(db: Session = Depends(get_db)):
-    sales = db.query(models.Sale).order_by(models.Sale.id.desc()).all()
-    return [
-        {
-            "id": s.id,
-            "invoice_number": s.invoice_number,
-            "salesman_id": s.salesman_id,
-            "customer_name": s.customer_name,
-            "payment_method": s.payment_method,
-            "total_amount": s.total_amount,
-            "created_at": s.created_at,
-        }
-        for s in sales
-    ]
+def list_sales() -> List[Dict[str, Any]]:
+    return SALES_DB
+
+
+@app.post("/sales", status_code=201)
+def create_sale(payload: SaleCreate) -> Dict[str, Any]:
+    computed_total = 0.0
+    for row in payload.items:
+        qty = int(row.quantity or 1)
+        matched = None
+        for p in PRODUCTS_DB:
+            if str(p["id"]) == str(row.product_id) or str(p.get("sku")) == str(
+                row.product_id
+            ):
+                matched = p
+                break
+        if matched:
+            computed_total += float(matched.get("price", 0)) * qty
+            matched["stock"] = max(0, int(matched.get("stock", 0)) - qty)
+            matched["stock_quantity"] = matched["stock"]
+            matched["sold_qty"] = int(matched.get("sold_qty", 0)) + qty
+            record_movement(
+                product_id=matched["id"],
+                product_name=matched["name"],
+                movement_type="sale",
+                quantity_change=-qty,
+                balance_after=matched["stock"],
+                helper_name=payload.helper_name or "Sales",
+                note=f"Invoice {payload.invoice_number or 'Sale'}",
+            )
+
+    final_total = (
+        float(payload.total)
+        if payload.total is not None and float(payload.total) > 0
+        else computed_total
+    )
+
+    sale = {
+        "id": str(uuid4()),
+        "invoice_number": payload.invoice_number or f"INV-{len(SALES_DB) + 101}",
+        "customer_name": payload.customer_name or "Walk-in Customer",
+        "payment_method": payload.payment_method or "cash",
+        "items": [item.model_dump() for item in payload.items],
+        "total": final_total,
+        "total_amount": final_total,
+    }
+    SALES_DB.insert(0, sale)
+    return sale
+
+
+@app.post("/upload")
+async def upload_photo(file: UploadFile = File(...)) -> Dict[str, str]:
+    ext = os.path.splitext(file.filename or "photo.jpg")[1] or ".jpg"
+    filename = f"{uuid4().hex}{ext}"
+    file_path = UPLOAD_DIR / filename
+    content = await file.read()
+    file_path.write_bytes(content)
+    return {"filename": filename, "url": f"/uploads/{filename}"}
