@@ -1,9 +1,10 @@
+import json
 import os
 import sqlite3
 import uuid
 from pathlib import Path
+from typing import List, Optional, Union
 from urllib.parse import urlparse
-from typing import Optional, List, Union
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,7 +23,6 @@ BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(
     os.getenv("DATABASE_PATH", str(BASE_DIR / "shop_uae.db"))
 )
-
 DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 UPLOAD_DIR = Path(
@@ -220,10 +220,7 @@ def product_to_dict(row):
         return None
 
     item = dict(row)
-
-    # Frontend compatibility
     item["stock_quantity"] = item["stock"]
-
     return item
 
 
@@ -466,6 +463,10 @@ def create_product(payload: ProductCreate):
 
         return product_to_dict(row)
 
+    except HTTPException:
+        conn.rollback()
+        raise
+
     except Exception:
         conn.rollback()
         raise
@@ -598,6 +599,10 @@ def update_product(product_id: int, payload: ProductUpdate):
 
         return product_to_dict(updated)
 
+    except HTTPException:
+        conn.rollback()
+        raise
+
     except Exception:
         conn.rollback()
         raise
@@ -639,6 +644,10 @@ def delete_product(product_id: int):
             "name": product["name"],
         }
 
+    except HTTPException:
+        conn.rollback()
+        raise
+
     except Exception:
         conn.rollback()
         raise
@@ -653,8 +662,6 @@ def delete_product(product_id: int):
 
 @app.get("/sales")
 def list_sales():
-    import json
-
     conn = get_connection()
 
     try:
@@ -684,8 +691,6 @@ def list_sales():
 
 @app.post("/sales", status_code=201)
 def create_sale(payload: SaleCreate):
-    import json
-
     if not payload.items:
         raise HTTPException(
             status_code=422,
@@ -721,7 +726,6 @@ def create_sale(payload: SaleCreate):
         computed_total = 0.0
         saved_items = []
 
-        # Validate all products and stock before completing sale.
         for sale_item in payload.items:
             product = find_product(
                 conn,
@@ -747,7 +751,6 @@ def create_sale(payload: SaleCreate):
                 )
 
             price = float(product["selling_price"])
-
             computed_total += price * qty
 
             saved_items.append({
@@ -765,7 +768,6 @@ def create_sale(payload: SaleCreate):
             else computed_total
         )
 
-        # Reduce stock only after validation.
         for sale_item in payload.items:
             product = find_product(
                 conn,
@@ -945,6 +947,10 @@ def adjust_stock(payload: StockAdjustRequest):
             "status": "success",
         }
 
+    except HTTPException:
+        conn.rollback()
+        raise
+
     except Exception:
         conn.rollback()
         raise
@@ -1033,7 +1039,6 @@ async def upload_photo(file: UploadFile = File(...)):
         extension = ".jpg"
 
     filename = f"{uuid.uuid4().hex}{extension}"
-
     file_path = UPLOAD_DIR / filename
 
     try:
