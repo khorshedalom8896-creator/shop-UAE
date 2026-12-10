@@ -1,4 +1,3 @@
-
 import math
 import os
 import sqlite3
@@ -82,6 +81,16 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
+def ensure_columns(conn: sqlite3.Connection, table: str, columns: Dict[str, str]) -> None:
+    existing = {
+        row["name"]
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    for col_name, col_def in columns.items():
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+
+
 def init_db() -> None:
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     with get_conn() as conn:
@@ -89,8 +98,9 @@ def init_db() -> None:
             """
             CREATE TABLE IF NOT EXISTS products (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sku TEXT UNIQUE,
+                sku TEXT,
                 name TEXT NOT NULL,
+                description TEXT DEFAULT '',
                 category TEXT DEFAULT 'General',
                 unit TEXT DEFAULT 'pcs',
                 cost_price REAL NOT NULL DEFAULT 0.0,
@@ -141,6 +151,23 @@ def init_db() -> None:
             );
             """
         )
+        ensure_columns(
+            conn,
+            "products",
+            {
+                "sku": "TEXT",
+                "description": "TEXT DEFAULT ''",
+                "category": "TEXT DEFAULT 'General'",
+                "unit": "TEXT DEFAULT 'pcs'",
+                "cost_price": "REAL NOT NULL DEFAULT 0.0",
+                "sale_price": "REAL NOT NULL DEFAULT 0.0",
+                "stock_qty": "REAL NOT NULL DEFAULT 0.0",
+                "reorder_level": "REAL NOT NULL DEFAULT 0.0",
+                "image_url": "TEXT DEFAULT ''",
+                "is_active": "INTEGER NOT NULL DEFAULT 1",
+                "created_at": "TEXT DEFAULT CURRENT_TIMESTAMP",
+            },
+        )
         conn.commit()
 
 
@@ -152,7 +179,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Al Noor Trading UAE API",
-    version="1.0.1",
+    version="1.0.2",
     lifespan=lifespan,
 )
 
@@ -171,6 +198,7 @@ app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
 class ProductCreate(BaseModel):
     sku: Optional[str] = None
     name: str = Field(..., min_length=1)
+    description: str = ""
     category: str = "General"
     unit: str = "pcs"
     cost_price: float = 0.0
@@ -189,6 +217,7 @@ class ProductCreate(BaseModel):
 class ProductUpdate(BaseModel):
     sku: Optional[str] = None
     name: Optional[str] = None
+    description: Optional[str] = None
     category: Optional[str] = None
     unit: Optional[str] = None
     cost_price: Optional[float] = None
@@ -320,11 +349,11 @@ def list_products(
         params: List[Any] = []
 
         if not include_inactive:
-            query += " AND is_active = 1"
+            query += " AND COALESCE(is_active, 1) = 1"
 
         if search and search.strip():
             term = f"%{search.strip()}%"
-            query += " AND (name LIKE ? OR COALESCE(sku, '') LIKE ? OR category LIKE ?)"
+            query += " AND (name LIKE ? OR COALESCE(sku, '') LIKE ? OR COALESCE(category, '') LIKE ?)"
             params.extend([term, term, term])
 
         query += " ORDER BY id DESC"
@@ -355,14 +384,15 @@ def create_product(payload: ProductCreate) -> Dict[str, Any]:
             cur = conn.execute(
                 """
                 INSERT INTO products (
-                    sku, name, category, unit, cost_price, sale_price,
+                    sku, name, description, category, unit, cost_price, sale_price,
                     stock_qty, reorder_level, image_url, is_active
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sku_value,
                     name_value,
+                    payload.description.strip(),
                     payload.category.strip() or "General",
                     payload.unit.strip() or "pcs",
                     payload.cost_price,
@@ -419,6 +449,9 @@ def update_product(product_id: int, payload: ProductUpdate) -> Dict[str, Any]:
         if payload.name is not None:
             updates.append("name = ?")
             params.append(payload.name.strip())
+        if payload.description is not None:
+            updates.append("description = ?")
+            params.append(payload.description.strip())
         if payload.category is not None:
             updates.append("category = ?")
             params.append(payload.category.strip())
@@ -587,96 +620,4 @@ def create_sale(payload: SaleCreate) -> Dict[str, Any]:
             prepared_items.append(
                 {
                     "product_id": prod["id"],
-                    "product_name": prod["name"],
-                    "quantity": qty,
-                    "unit_price": unit_price,
-                    "line_total": line_total,
-                    "new_stock": new_stock,
-                }
-            )
-
-        discount = max(0.0, float(payload.discount or 0.0))
-        total_amount = round(max(0.0, subtotal - discount), 2)
-        invoice_no = f"INV-{uuid.uuid4().hex[:8].upper()}"
-
-        cur = conn.execute(
-            """
-            INSERT INTO sales (
-                invoice_no, customer_name, customer_phone, payment_method,
-                subtotal, discount, total_amount, notes
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                invoice_no,
-                payload.customer_name.strip() or "Walk-in Customer",
-                payload.customer_phone.strip(),
-                payload.payment_method.strip() or "Cash",
-                subtotal,
-                discount,
-                total_amount,
-                payload.notes.strip(),
-            ),
-        )
-        sale_id = cur.lastrowid
-
-        for p_item in prepared_items:
-            conn.execute(
-                """
-                INSERT INTO sale_items (
-                    sale_id, product_id, product_name, quantity, unit_price, line_total
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    sale_id,
-                    p_item["product_id"],
-                    p_item["product_name"],
-                    p_item["quantity"],
-                    p_item["unit_price"],
-                    p_item["line_total"],
-                ),
-            )
-            conn.execute(
-                "UPDATE products SET stock_qty = ? WHERE id = ?",
-                (p_item["new_stock"], p_item["product_id"]),
-            )
-            record_stock_movement(
-                conn=conn,
-                product_id=p_item["product_id"],
-                product_name=p_item["product_name"],
-                movement_type="SALE",
-                quantity_delta=-p_item["quantity"],
-                balance_after=p_item["new_stock"],
-                reference=invoice_no,
-                note=f"Sold to {payload.customer_name}",
-            )
-
-        conn.commit()
-        sale_row = conn.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)).fetchone()
-        items_rows = conn.execute(
-            "SELECT * FROM sale_items WHERE sale_id = ?",
-            (sale_id,),
-        ).fetchall()
-        result = dict(sale_row)
-        result["items"] = [dict(i) for i in items_rows]
-        return result
-
-
-@app.post("/upload")
-async def upload_file(file: UploadFile = File(...)) -> Dict[str, Any]:
-    init_db()
-    ext = os.path.splitext(file.filename or "")[1].lower()
-    if ext not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
-        ext = ".jpg"
-    filename = f"{uuid.uuid4().hex}{ext}"
-    filepath = os.path.join(UPLOAD_DIR, filename)
-
-    content = await file.read()
-    with open(filepath, "wb") as f:
-        f.write(content)
-
-    return {
-        "filename": filename,
-        "url": f"/uploads/{filename}",
-    }
+                    "product_name":
