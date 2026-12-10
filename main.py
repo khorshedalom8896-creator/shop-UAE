@@ -1,3 +1,5 @@
+
+import math
 import os
 import sqlite3
 import uuid
@@ -7,34 +9,63 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def to_clean_float(val: Any, default: float = 0.0) -> float:
+    if val is None or val == "":
+        return default
+    try:
+        num = float(val)
+        return default if math.isnan(num) or math.isinf(num) else num
+    except (TypeError, ValueError):
+        return default
 
 
 def resolve_db_path() -> str:
     env_path = os.getenv("DATABASE_PATH", "").strip()
-    if env_path:
-        parent = os.path.dirname(os.path.abspath(env_path))
-        try:
-            os.makedirs(parent, exist_ok=True)
-            return os.path.abspath(env_path)
-        except OSError:
-            pass
+    candidates = [env_path] if env_path else []
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base_dir, "shop_uae.db")
+    candidates.extend([
+        os.path.join(base_dir, "shop_uae.db"),
+        "/tmp/shop_uae.db",
+    ])
+    for candidate in candidates:
+        if not candidate:
+            continue
+        abs_path = os.path.abspath(candidate)
+        parent = os.path.dirname(abs_path)
+        try:
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            test_conn = sqlite3.connect(abs_path, timeout=10)
+            test_conn.execute("SELECT 1")
+            test_conn.close()
+            return abs_path
+        except Exception:
+            continue
+    return "/tmp/shop_uae.db"
 
 
 def resolve_upload_dir() -> str:
     env_dir = os.getenv("UPLOAD_DIR", "").strip()
-    if env_dir:
-        try:
-            os.makedirs(env_dir, exist_ok=True)
-            return os.path.abspath(env_dir)
-        except OSError:
-            pass
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    upload_path = os.path.join(base_dir, "uploads")
-    os.makedirs(upload_path, exist_ok=True)
-    return upload_path
+    candidates = [env_dir] if env_dir else []
+    candidates.extend([
+        os.path.join(base_dir, "uploads"),
+        "/tmp/uploads",
+    ])
+    for candidate in candidates:
+        if not candidate:
+            continue
+        abs_dir = os.path.abspath(candidate)
+        try:
+            os.makedirs(abs_dir, exist_ok=True)
+            return abs_dir
+        except Exception:
+            continue
+    os.makedirs("/tmp/uploads", exist_ok=True)
+    return "/tmp/uploads"
 
 
 DB_PATH = resolve_db_path()
@@ -45,7 +76,7 @@ def get_conn() -> sqlite3.Connection:
     parent = os.path.dirname(DB_PATH)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -121,7 +152,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Al Noor Trading UAE API",
-    version="1.0.0",
+    version="1.0.1",
     lifespan=lifespan,
 )
 
@@ -149,6 +180,11 @@ class ProductCreate(BaseModel):
     image_url: str = ""
     is_active: bool = True
 
+    @field_validator("cost_price", "sale_price", "stock_qty", "reorder_level", mode="before")
+    @classmethod
+    def clean_numbers(cls, v: Any) -> float:
+        return to_clean_float(v, 0.0)
+
 
 class ProductUpdate(BaseModel):
     sku: Optional[str] = None
@@ -162,6 +198,13 @@ class ProductUpdate(BaseModel):
     image_url: Optional[str] = None
     is_active: Optional[bool] = None
 
+    @field_validator("cost_price", "sale_price", "stock_qty", "reorder_level", mode="before")
+    @classmethod
+    def clean_opt_numbers(cls, v: Any) -> Optional[float]:
+        if v is None:
+            return None
+        return to_clean_float(v, 0.0)
+
 
 class StockMovementCreate(BaseModel):
     product_id: int
@@ -170,11 +213,28 @@ class StockMovementCreate(BaseModel):
     reference: str = ""
     note: str = ""
 
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def clean_qty(cls, v: Any) -> float:
+        return to_clean_float(v, 0.0)
+
 
 class SaleItemInput(BaseModel):
     product_id: int
     quantity: float = Field(..., gt=0)
     unit_price: Optional[float] = None
+
+    @field_validator("quantity", mode="before")
+    @classmethod
+    def clean_item_qty(cls, v: Any) -> float:
+        return to_clean_float(v, 1.0)
+
+    @field_validator("unit_price", mode="before")
+    @classmethod
+    def clean_unit_price(cls, v: Any) -> Optional[float]:
+        if v is None or v == "":
+            return None
+        return to_clean_float(v, 0.0)
 
 
 class SaleCreate(BaseModel):
@@ -184,6 +244,11 @@ class SaleCreate(BaseModel):
     discount: float = 0.0
     notes: str = ""
     items: List[SaleItemInput] = Field(..., min_length=1)
+
+    @field_validator("discount", mode="before")
+    @classmethod
+    def clean_discount(cls, v: Any) -> float:
+        return to_clean_float(v, 0.0)
 
 
 def row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -228,6 +293,7 @@ def root() -> Dict[str, Any]:
     return {
         "service": "Al Noor Trading UAE API",
         "status": "running",
+        "db_path": DB_PATH,
         "endpoints": ["/health", "/products", "/sales", "/stock/movements", "/upload"],
     }
 
@@ -238,7 +304,7 @@ def health() -> Dict[str, Any]:
         init_db()
         with get_conn() as conn:
             conn.execute("SELECT 1").fetchone()
-        return {"status": "ok", "database": "connected"}
+        return {"status": "ok", "database": "connected", "db_path": DB_PATH}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Health check failed: {exc}")
 
@@ -280,6 +346,10 @@ def get_product(product_id: int) -> Dict[str, Any]:
 def create_product(payload: ProductCreate) -> Dict[str, Any]:
     init_db()
     sku_value = payload.sku.strip() if payload.sku and payload.sku.strip() else None
+    name_value = payload.name.strip()
+    if not name_value:
+        raise HTTPException(status_code=400, detail="Product name is required")
+
     with get_conn() as conn:
         try:
             cur = conn.execute(
@@ -292,7 +362,7 @@ def create_product(payload: ProductCreate) -> Dict[str, Any]:
                 """,
                 (
                     sku_value,
-                    payload.name.strip(),
+                    name_value,
                     payload.category.strip() or "General",
                     payload.unit.strip() or "pcs",
                     payload.cost_price,
@@ -304,11 +374,13 @@ def create_product(payload: ProductCreate) -> Dict[str, Any]:
                 ),
             )
             product_id = cur.lastrowid
+            if product_id is None:
+                raise HTTPException(status_code=500, detail="Failed to retrieve created product ID")
             if payload.stock_qty != 0:
                 record_stock_movement(
                     conn=conn,
                     product_id=product_id,
-                    product_name=payload.name.strip(),
+                    product_name=name_value,
                     movement_type="INITIAL",
                     quantity_delta=payload.stock_qty,
                     balance_after=payload.stock_qty,
@@ -318,8 +390,14 @@ def create_product(payload: ProductCreate) -> Dict[str, Any]:
             conn.commit()
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=400, detail=f"Product error: {exc}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Create product error: {exc}")
 
         row = conn.execute("SELECT * FROM products WHERE id = ?", (product_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=500, detail="Created product not found")
         return row_to_dict(row)
 
 
