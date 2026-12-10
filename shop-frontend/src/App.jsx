@@ -1,222 +1,358 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 
-const API_BASE = "http://192.168.1.32:8000";
+const API_BASE = (
+  import.meta.env.VITE_API_URL || "https://shop-uae.onrender.com"
+).replace(/\/+$/, "");
+
+// ---------------- API HELPERS ----------------
+
+async function apiRequest(path, options = {}) {
+  const response = await fetch(`${API_BASE}${path}`, options);
+
+  const text = await response.text();
+  let data = {};
+
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { detail: text || "Invalid server response" };
+  }
+
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map((item) => item.msg || JSON.stringify(item)).join(", ")
+      : data.detail || data.message || `HTTP Error ${response.status}`;
+
+    throw new Error(detail);
+  }
+
+  return data;
+}
+
+function money(value) {
+  return Number(value || 0).toFixed(2);
+}
+
+function stockOf(product) {
+  return Number(
+    product.stock_quantity ?? product.stock ?? 0
+  );
+}
+
+function imageUrl(url) {
+  if (!url) return "";
+  if (url.startsWith("http://") || url.startsWith("https://")) {
+    return url;
+  }
+  return `${API_BASE}${url.startsWith("/") ? "" : "/"}${url}`;
+}
+
+// ---------------- MAIN APP ----------------
 
 export default function App() {
   const [activeTab, setActiveTab] = useState("sales");
-  const [sales, setSales] = useState([]);
-  const [products, setProducts] = useState([]);
-  const [movements, setMovements] = useState([]);
-  const [statusMsg, setStatusMsg] = useState("Ready");
-  const [loading, setLoading] = useState(false);
 
-  // Sale form state
-  const [invoiceNumber, setInvoiceNumber] = useState("INV-101");
-  const [salesmanId, setSalesmanId] = useState("1");
+  const [products, setProducts] = useState([]);
+  const [sales, setSales] = useState([]);
+  const [movements, setMovements] = useState([]);
+
+  const [loading, setLoading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("Ready");
+  const [errorStatus, setErrorStatus] = useState(false);
+
+  // Sales form
+  const [invoiceNumber, setInvoiceNumber] = useState(
+    `INV-${Date.now().toString().slice(-6)}`
+  );
   const [customerName, setCustomerName] = useState("Walk-in Customer");
+  const [salesmanName, setSalesmanName] = useState("Sales");
   const [paymentMethod, setPaymentMethod] = useState("cash");
-  const [productId, setProductId] = useState("1");
+  const [productId, setProductId] = useState("");
   const [quantity, setQuantity] = useState("1");
 
-  // Add product form state
-  const [sku, setSku] = useState("SHIRT-300");
+  // Add product form
+  const [sku, setSku] = useState("");
   const [productName, setProductName] = useState("");
   const [description, setDescription] = useState("");
-  const [purchasePrice, setPurchasePrice] = useState("200");
+  const [purchasePrice, setPurchasePrice] = useState("");
   const [sellingPrice, setSellingPrice] = useState("");
-  const [openingStock, setOpeningStock] = useState("6");
+  const [openingStock, setOpeningStock] = useState("0");
 
-  // Edit product state
+  // Edit product
   const [editingId, setEditingId] = useState(null);
   const [editSku, setEditSku] = useState("");
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editPurchasePrice, setEditPurchasePrice] = useState("");
   const [editSellingPrice, setEditSellingPrice] = useState("");
+  const [editStock, setEditStock] = useState("");
 
-  // Upload & stored photos state
-  const [imageProductId, setImageProductId] = useState("1");
-  const [uploadedBy, setUploadedBy] = useState("1");
-  const [isPrimaryImage, setIsPrimaryImage] = useState(false);
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [uploadedPhotos, setUploadedPhotos] = useState([]);
-
-  // Helper / Stock adjust state
-  const [helperProductId, setHelperProductId] = useState("1");
-  const [helperUserId, setHelperUserId] = useState("1");
+  // Stock form
+  const [helperProductId, setHelperProductId] = useState("");
+  const [helperName, setHelperName] = useState("Helper");
   const [helperQtyChange, setHelperQtyChange] = useState("5");
-  const [helperNote, setHelperNote] = useState("Helper stock update");
+  const [helperNote, setHelperNote] = useState("");
 
-  function formatErrorDetail(detail) {
-    if (!detail) return "Validation error (422)";
-    if (Array.isArray(detail)) {
-      return detail
-        .map((d) => `${d.loc ? d.loc.join(".") : "field"}: ${d.msg}`)
-        .join(" | ");
-    }
-    return String(detail);
+  // Image form
+  const [imageProductId, setImageProductId] = useState("");
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [isUploading, setIsUploading] = useState(false);
+
+  // ---------------- STATUS ----------------
+
+  function showMessage(message, isError = false) {
+    setStatusMsg(message);
+    setErrorStatus(isError);
   }
 
-  function resolveImageUrl(url) {
-    if (!url) return "";
-    return url.startsWith("http") ? url : `${API_BASE}${url}`;
-  }
+  // ---------------- LOAD DATA ----------------
 
-  async function loadSales() {
-    setLoading(true);
+  const loadProducts = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE}/sales`);
-      const data = await res.json();
-      if (res.ok) {
-        setSales(Array.isArray(data) ? data : []);
-        setStatusMsg("Sales list loaded.");
-      } else {
-        setStatusMsg(`Failed to load sales (${res.status})`);
+      const data = await apiRequest("/products");
+
+      if (!Array.isArray(data)) {
+        throw new Error("Products response is not a list.");
       }
-    } catch {
-      setStatusMsg("Cannot reach backend on port 8000.");
+
+      setProducts(data);
+
+      if (data.length > 0) {
+        setProductId((old) =>
+          data.some((p) => String(p.id) === old)
+            ? old
+            : String(data[0].id)
+        );
+
+        setHelperProductId((old) =>
+          data.some((p) => String(p.id) === old)
+            ? old
+            : String(data[0].id)
+        );
+
+        setImageProductId((old) =>
+          data.some((p) => String(p.id) === old)
+            ? old
+            : String(data[0].id)
+        );
+      } else {
+        setProductId("");
+        setHelperProductId("");
+        setImageProductId("");
+      }
+
+      return data;
+    } catch (error) {
+      showMessage(`Products: ${error.message}`, true);
+      return [];
+    }
+  }, []);
+
+  const loadSales = useCallback(async () => {
+    try {
+      const data = await apiRequest("/sales");
+
+      if (!Array.isArray(data)) {
+        throw new Error("Sales response is not a list.");
+      }
+
+      setSales(data);
+    } catch (error) {
+      showMessage(`Sales: ${error.message}`, true);
+    }
+  }, []);
+
+  const loadMovements = useCallback(async () => {
+    try {
+      const data = await apiRequest("/stock/movements");
+
+      if (!Array.isArray(data)) {
+        throw new Error("Stock response is not a list.");
+      }
+
+      setMovements(data);
+    } catch (error) {
+      showMessage(`Stock: ${error.message}`, true);
+    }
+  }, []);
+
+  async function refreshAll() {
+    setLoading(true);
+
+    try {
+      await Promise.all([
+        loadProducts(),
+        loadSales(),
+        loadMovements(),
+      ]);
+
+      showMessage("Data refreshed successfully.");
     } finally {
       setLoading(false);
     }
   }
 
-  async function loadProducts() {
-    try {
-      const res = await fetch(`${API_BASE}/products`);
-      const data = await res.json();
-      if (res.ok && Array.isArray(data)) {
-        setProducts(data);
-        if (data.length > 0) {
-          setImageProductId((prev) => prev || String(data[0].id));
-          setHelperProductId((prev) => prev || String(data[0].id));
-        }
-      }
-    } catch {
-      // ignore background list error
-    }
-  }
+  useEffect(() => {
+    async function loadTabData() {
+      setLoading(true);
 
-  async function loadMovements() {
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_BASE}/stock/movements`);
-      const data = await res.json();
-      if (res.ok) {
-        setMovements(Array.isArray(data) ? data : []);
-        setStatusMsg("Stock movements loaded.");
-      } else {
-        setStatusMsg(`Failed to load stock (${res.status})`);
-      }
-    } catch {
-      setStatusMsg("Cannot reach backend on port 8000.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadProductImages(targetId) {
-    const idNum = Number(targetId);
-    if (!idNum) return;
-    try {
-      const res = await fetch(`${API_BASE}/products/${idNum}/images`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          const normalized = data.map((item) => ({
-            ...item,
-            fullUrl: resolveImageUrl(item.image_url),
-          }));
-          setUploadedPhotos((prev) => {
-            const others = prev.filter((p) => Number(p.product_id) !== idNum);
-            return [...normalized, ...others];
-          });
+      try {
+        if (activeTab === "sales") {
+          await Promise.all([loadProducts(), loadSales()]);
+        } else if (activeTab === "product") {
+          await loadProducts();
+        } else if (activeTab === "stock") {
+          await Promise.all([loadProducts(), loadMovements()]);
+        } else if (activeTab === "image") {
+          await loadProducts();
         }
+      } finally {
+        setLoading(false);
       }
-    } catch {
-      // keep locally uploaded photos if GET route is not present
     }
-  }
+
+    loadTabData();
+  }, [activeTab, loadProducts, loadSales, loadMovements]);
+
+  // ---------------- SALES ----------------
 
   async function handleCreateSale(e) {
     e.preventDefault();
+
+    const selectedProduct = products.find(
+      (p) => String(p.id) === String(productId)
+    );
+
+    const qty = Number(quantity);
+
+    if (!selectedProduct) {
+      showMessage("Please select a valid product.", true);
+      return;
+    }
+
+    if (!Number.isInteger(qty) || qty < 1) {
+      showMessage("Quantity must be at least 1.", true);
+      return;
+    }
+
+    if (qty > stockOf(selectedProduct)) {
+      showMessage(
+        `Not enough stock. Available: ${stockOf(selectedProduct)}`,
+        true
+      );
+      return;
+    }
+
     setLoading(true);
+
     try {
-      const res = await fetch(`${API_BASE}/sales`, {
+      const data = await apiRequest("/sales", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          invoice_number: invoiceNumber,
-          salesman_id: Number(salesmanId) || 1,
-          customer_name: customerName,
+          invoice_number: invoiceNumber.trim(),
+          customer_name: customerName.trim() || "Walk-in Customer",
           payment_method: paymentMethod,
-          discount: 0.0,
+          helper_name: salesmanName.trim() || "Sales",
           items: [
             {
-              product_id: Number(productId) || 1,
-              quantity: Number(quantity) || 1,
+              product_id: Number(productId),
+              quantity: qty,
             },
           ],
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(`Sale error: ${formatErrorDetail(data.detail)}`);
-      } else {
-        setStatusMsg(`Sale saved! Invoice #${data.invoice_number || invoiceNumber}`);
-        loadSales();
-        loadProducts();
-      }
-    } catch {
-      setStatusMsg("Error saving sale.");
+
+      showMessage(
+        `Sale saved! Invoice: ${data.invoice_number}`
+      );
+
+      setInvoiceNumber(`INV-${Date.now().toString().slice(-6)}`);
+      setQuantity("1");
+
+      await Promise.all([loadSales(), loadProducts(), loadMovements()]);
+    } catch (error) {
+      showMessage(`Sale error: ${error.message}`, true);
     } finally {
       setLoading(false);
     }
   }
+
+  // ---------------- ADD PRODUCT ----------------
 
   async function handleAddProduct(e) {
     e.preventDefault();
+
+    if (!productName.trim()) {
+      showMessage("Product name is required.", true);
+      return;
+    }
+
+    const buy = Number(purchasePrice);
+    const sell = Number(sellingPrice);
+    const stock = Number(openingStock);
+
+    if (
+      !Number.isFinite(buy) ||
+      !Number.isFinite(sell) ||
+      !Number.isInteger(stock) ||
+      buy < 0 ||
+      sell < 0 ||
+      stock < 0
+    ) {
+      showMessage("Enter valid price and stock values.", true);
+      return;
+    }
+
     setLoading(true);
+
     try {
-      const uniqueSku = sku.trim() || `SKU-${Date.now().toString().slice(-5)}`;
-      const res = await fetch(`${API_BASE}/products`, {
+      const data = await apiRequest("/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sku: uniqueSku,
-          name: productName,
-          description: description,
-          category_id: null,
-          purchase_price: Number(purchasePrice) || 0,
-          selling_price: Number(sellingPrice) || 0,
-          opening_stock: Number(openingStock) || 0,
-          low_stock_threshold: 5,
+          sku: sku.trim() || `SKU-${Date.now()}`,
+          name: productName.trim(),
+          description: description.trim(),
+          price: sell,
+          selling_price: sell,
+          purchase_price: buy,
+          stock: stock,
+          opening_stock: stock,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(`Product error: ${formatErrorDetail(data.detail)}`);
-      } else {
-        setStatusMsg(`Product "${data.name}" saved! (ID: ${data.id}, SKU: ${data.sku})`);
-        setProductName("");
-        setDescription("");
-        setSellingPrice("");
-        setSku(`SHIRT-${Math.floor(100 + Math.random() * 900)}`);
-        loadProducts();
-      }
-    } catch {
-      setStatusMsg("Error saving product.");
+
+      showMessage(
+        `Product saved! ${data.name} | ID: ${data.id}`
+      );
+
+      setSku("");
+      setProductName("");
+      setDescription("");
+      setPurchasePrice("");
+      setSellingPrice("");
+      setOpeningStock("0");
+
+      await Promise.all([loadProducts(), loadMovements()]);
+    } catch (error) {
+      showMessage(`Product error: ${error.message}`, true);
     } finally {
       setLoading(false);
     }
   }
 
-  function startEditProduct(p) {
-    setEditingId(p.id);
-    setEditSku(p.sku || "");
-    setEditName(p.name || "");
-    setEditDescription(p.description || "");
-    setEditPurchasePrice(String(p.purchase_price ?? 0));
-    setEditSellingPrice(String(p.selling_price ?? 0));
+  // ---------------- EDIT PRODUCT ----------------
+
+  function startEditProduct(product) {
+    setEditingId(product.id);
+    setEditSku(product.sku || "");
+    setEditName(product.name || "");
+    setEditDescription(product.description || "");
+    setEditPurchasePrice(String(product.purchase_price ?? 0));
+    setEditSellingPrice(
+      String(product.selling_price ?? product.price ?? 0)
+    );
+    setEditStock(String(stockOf(product)));
   }
 
   function cancelEditProduct() {
@@ -226,484 +362,533 @@ export default function App() {
     setEditDescription("");
     setEditPurchasePrice("");
     setEditSellingPrice("");
+    setEditStock("");
   }
 
-  async function handleUpdateProduct(e, id) {
+  async function handleUpdateProduct(e) {
     e.preventDefault();
+
+    const buy = Number(editPurchasePrice);
+    const sell = Number(editSellingPrice);
+    const stock = Number(editStock);
+
+    if (
+      !editName.trim() ||
+      !Number.isFinite(buy) ||
+      !Number.isFinite(sell) ||
+      !Number.isInteger(stock) ||
+      buy < 0 ||
+      sell < 0 ||
+      stock < 0
+    ) {
+      showMessage("Please enter valid product details.", true);
+      return;
+    }
+
     setLoading(true);
+
     try {
-      const res = await fetch(`${API_BASE}/products/${id}`, {
+      await apiRequest(`/products/${editingId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sku: editSku,
-          name: editName,
-          description: editDescription,
-          purchase_price: Number(editPurchasePrice) || 0,
-          selling_price: Number(editSellingPrice) || 0,
+          sku: editSku.trim(),
+          name: editName.trim(),
+          description: editDescription.trim(),
+          price: sell,
+          selling_price: sell,
+          purchase_price: buy,
+          stock: stock,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(`Update error: ${formatErrorDetail(data.detail)}`);
-      } else {
-        setStatusMsg(`Product #${id} ("${data.name}") updated!`);
-        cancelEditProduct();
-        loadProducts();
-      }
-    } catch {
-      setStatusMsg("Error updating product.");
+
+      showMessage(`Product #${editingId} updated successfully.`);
+
+      cancelEditProduct();
+
+      await Promise.all([loadProducts(), loadMovements()]);
+    } catch (error) {
+      showMessage(`Update error: ${error.message}`, true);
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleDeleteProduct(id, name) {
+  // ---------------- DELETE PRODUCT ----------------
+
+  async function handleDeleteProduct(product) {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${product.name}"?`
+    );
+
+    if (!confirmed) return;
+
     setLoading(true);
+
     try {
-      const res = await fetch(`${API_BASE}/products/${id}`, {
+      await apiRequest(`/products/${product.id}`, {
         method: "DELETE",
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(`Delete error: ${formatErrorDetail(data.detail)}`);
-      } else {
-        setStatusMsg(`Product "${name || id}" deleted.`);
-        if (editingId === id) cancelEditProduct();
-        loadProducts();
+
+      if (editingId === product.id) {
+        cancelEditProduct();
       }
-    } catch {
-      setStatusMsg("Error deleting product.");
+
+      showMessage(`Product "${product.name}" deleted.`);
+
+      await loadProducts();
+    } catch (error) {
+      showMessage(`Delete error: ${error.message}`, true);
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleUploadImage(e) {
-    e.preventDefault();
-    if (!selectedFile) {
-      setStatusMsg("Please select an image file first.");
-      return;
-    }
-    const targetId = Number(imageProductId);
-    if (!targetId) {
-      setStatusMsg("Enter a valid Product ID for image upload.");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-      if (uploadedBy) formData.append("uploaded_by", String(Number(uploadedBy)));
-      formData.append("is_primary", String(Boolean(isPrimaryImage)));
-
-      const res = await fetch(`${API_BASE}/products/${targetId}/images`, {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(`Image upload error: ${formatErrorDetail(data.detail)}`);
-      } else {
-        const fullUrl = resolveImageUrl(data.image_url);
-        const newPhoto = {
-          id: data.id || Date.now(),
-          product_id: data.product_id || targetId,
-          uploaded_by: data.uploaded_by ?? (uploadedBy ? Number(uploadedBy) : null),
-          image_url: data.image_url,
-          fullUrl,
-          is_primary: Boolean(data.is_primary ?? isPrimaryImage),
-          fileName: selectedFile.name,
-        };
-        setUploadedPhotos((prev) => [newPhoto, ...prev]);
-        setSelectedFile(null);
-        setStatusMsg(`Photo uploaded & saved for Product #${targetId}!`);
-      }
-    } catch {
-      setStatusMsg("Error uploading image.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function removePhotoFromView(photoId) {
-    setUploadedPhotos((prev) => prev.filter((item) => item.id !== photoId));
-    setStatusMsg("Photo removed from gallery view.");
-  }
+  // ---------------- STOCK / HELPER ----------------
 
   async function handleHelperStockAdjust(e) {
     e.preventDefault();
-    const qtyNum = Number(helperQtyChange);
-    if (!qtyNum) {
-      setStatusMsg("Quantity change cannot be 0.");
+
+    const qty = Number(helperQtyChange);
+
+    if (!Number.isInteger(qty) || qty === 0) {
+      showMessage("Quantity must be a non-zero whole number.", true);
+      return;
+    }
+
+    const selectedProduct = products.find(
+      (p) => String(p.id) === String(helperProductId)
+    );
+
+    if (!selectedProduct) {
+      showMessage("Please select a valid product.", true);
+      return;
+    }
+
+    if (stockOf(selectedProduct) + qty < 0) {
+      showMessage("Stock cannot be negative.", true);
       return;
     }
 
     setLoading(true);
+
     try {
-      const res = await fetch(`${API_BASE}/stock/adjust`, {
+      const data = await apiRequest("/stock/adjust", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          product_id: Number(helperProductId) || 1,
-          user_id: helperUserId ? Number(helperUserId) : null,
-          quantity_change: qtyNum,
+          product_id: Number(helperProductId),
+          quantity_change: qty,
           movement_type: "helper_update",
-          note: helperNote || "Helper stock update",
+          helper_name: helperName.trim() || "Helper",
+          note: helperNote.trim() || "Helper stock update",
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusMsg(`Helper stock error: ${formatErrorDetail(data.detail)}`);
-      } else {
-        setStatusMsg(
-          `Stock updated for Product #${data.product_id}: new stock is ${data.new_stock_quantity}`
-        );
-        loadProducts();
-        loadMovements();
-      }
-    } catch {
-      setStatusMsg("Error updating stock via helper.");
+
+      showMessage(
+        `Stock updated! New stock: ${data.new_stock_quantity}`
+      );
+
+      setHelperQtyChange("5");
+      setHelperNote("");
+
+      await Promise.all([loadProducts(), loadMovements()]);
+    } catch (error) {
+      showMessage(`Stock error: ${error.message}`, true);
     } finally {
       setLoading(false);
     }
   }
 
-  useEffect(() => {
-    if (activeTab === "sales") {
-      loadSales();
-      loadProducts();
+  // ---------------- IMAGE UPLOAD ----------------
+
+  async function handleUploadImage(e) {
+    e.preventDefault();
+
+    if (!selectedFile) {
+      showMessage("Please select a photo first.", true);
+      return;
     }
-    if (activeTab === "product") loadProducts();
-    if (activeTab === "stock") {
-      loadMovements();
-      loadProducts();
+
+    const product = products.find(
+      (p) => String(p.id) === String(imageProductId)
+    );
+
+    if (!product) {
+      showMessage("Please select a valid product.", true);
+      return;
     }
-    if (activeTab === "image") {
-      loadProducts();
-      loadProductImages(imageProductId);
+
+    if (!selectedFile.type.startsWith("image/")) {
+      showMessage("Please select an image file.", true);
+      return;
     }
-  }, [activeTab]);
+
+    if (selectedFile.size > 10 * 1024 * 1024) {
+      showMessage("Image must be smaller than 10 MB.", true);
+      return;
+    }
+
+    setLoading(true);
+    setIsUploading(true);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+
+      // Backend supports POST /upload
+      const uploaded = await apiRequest("/upload", {
+        method: "POST",
+        body: formData,
+      });
+
+      if (!uploaded.url) {
+        throw new Error("Backend did not return an image URL.");
+      }
+
+      // Save uploaded image URL in product.image_url
+      await apiRequest(`/products/${product.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_url: uploaded.url,
+        }),
+      });
+
+      setSelectedFile(null);
+
+      const fileInput = document.getElementById("product-photo-input");
+      if (fileInput) fileInput.value = "";
+
+      showMessage(`Photo uploaded and saved for ${product.name}.`);
+
+      await loadProducts();
+    } catch (error) {
+      showMessage(`Image upload error: ${error.message}`, true);
+    } finally {
+      setLoading(false);
+      setIsUploading(false);
+    }
+  }
+
+  // ---------------- REMOVE PRODUCT PHOTO ----------------
+
+  async function handleRemovePhoto(product) {
+    if (!product.image_url) return;
+
+    const confirmed = window.confirm(
+      `Remove photo from "${product.name}"?`
+    );
+
+    if (!confirmed) return;
+
+    setLoading(true);
+
+    try {
+      await apiRequest(`/products/${product.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          image_url: "",
+        }),
+      });
+
+      showMessage("Product photo removed from the product.");
+
+      await loadProducts();
+    } catch (error) {
+      showMessage(`Photo removal error: ${error.message}`, true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // ---------------- TOTALS ----------------
 
   const totalReceived = products.reduce(
-    (sum, p) => sum + Number(p.received_qty ?? p.stock_quantity ?? 0),
-    0
-  );
-  const totalSold = products.reduce(
-    (sum, p) => sum + Number(p.sold_qty ?? 0),
-    0
-  );
-  const totalAvailable = products.reduce(
-    (sum, p) => sum + Number(p.stock_quantity ?? 0),
+    (sum, p) => sum + Number(p.received_qty || 0),
     0
   );
 
-  // Modern UI styles
-  const pageStyle = {
+  const totalSold = products.reduce(
+    (sum, p) => sum + Number(p.sold_qty || 0),
+    0
+  );
+
+  const totalAvailable = products.reduce(
+    (sum, p) => sum + stockOf(p),
+    0
+  );
+
+  const selectedProduct = products.find(
+    (p) => String(p.id) === String(productId)
+  );
+
+  // ---------------- STYLES ----------------
+
+  const page = {
     minHeight: "100vh",
-    background: "linear-gradient(180deg, #f8fafc 0%, #eef2ff 100%)",
+    background: "linear-gradient(180deg,#f8fafc,#eef2ff)",
     padding: "16px",
-    fontFamily: "'Segoe UI', Arial, sans-serif",
+    fontFamily: "Arial, sans-serif",
     color: "#0f172a",
   };
 
-  const containerStyle = {
-    maxWidth: "980px",
+  const container = {
+    maxWidth: "1100px",
     margin: "0 auto",
   };
 
-  const headerCardStyle = {
-    background: "linear-gradient(135deg, #0f172a 0%, #1e293b 100%)",
-    color: "#ffffff",
-    padding: "20px 22px",
-    borderRadius: "18px",
-    boxShadow: "0 10px 25px rgba(15, 23, 42, 0.14)",
-    marginBottom: "16px",
-    display: "flex",
-    flexWrap: "wrap",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: "12px",
-  };
-
-  const navGridStyle = {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-    gap: "10px",
-    marginBottom: "16px",
-  };
-
-  const navBtnBase = {
-    padding: "14px 14px",
-    fontSize: "15px",
-    fontWeight: "700",
-    color: "#ffffff",
-    border: "none",
-    borderRadius: "14px",
-    cursor: "pointer",
-    boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)",
-    transition: "transform 0.12s ease, opacity 0.12s ease",
-  };
-
-  const cardStyle = {
-    backgroundColor: "#ffffff",
-    padding: "22px",
+  const card = {
+    background: "#fff",
+    padding: "20px",
+    borderRadius: "16px",
     border: "1px solid #e2e8f0",
-    borderRadius: "18px",
-    boxShadow: "0 8px 24px rgba(15, 23, 42, 0.05)",
+    marginBottom: "16px",
+    boxShadow: "0 5px 18px rgba(15,23,42,.05)",
   };
 
-  const primaryActionBtn = {
+  const label = {
+    display: "block",
+    fontSize: "14px",
+    fontWeight: "700",
+    marginBottom: "6px",
+    color: "#334155",
+  };
+
+  const input = {
     width: "100%",
-    padding: "14px 18px",
-    fontSize: "16px",
-    fontWeight: "700",
-    color: "#ffffff",
-    border: "none",
-    borderRadius: "12px",
-    cursor: "pointer",
-    boxShadow: "0 6px 16px rgba(15, 23, 42, 0.12)",
+    padding: "12px",
+    marginBottom: "15px",
+    border: "1px solid #cbd5e1",
+    borderRadius: "9px",
+    boxSizing: "border-box",
+    fontSize: "15px",
+    background: "#f8fafc",
   };
 
-  const smallBtnStyle = {
-    padding: "8px 12px",
-    fontSize: "13px",
-    fontWeight: "700",
-    color: "#ffffff",
+  const button = {
     border: "none",
     borderRadius: "9px",
-    cursor: "pointer",
-  };
-
-  const labelStyle = {
-    display: "block",
+    padding: "12px 16px",
     fontWeight: "700",
+    color: "#fff",
+    cursor: "pointer",
     fontSize: "14px",
-    color: "#334155",
   };
 
-  const inputStyle = {
+  const primaryButton = {
+    ...button,
     width: "100%",
-    padding: "12px 14px",
-    fontSize: "15px",
-    borderRadius: "11px",
-    border: "1px solid #cbd5e1",
-    backgroundColor: "#f8fafc",
-    marginTop: "6px",
-    marginBottom: "14px",
-    boxSizing: "border-box",
-    outline: "none",
+    padding: "14px",
+    fontSize: "16px",
   };
 
-  const thStyle = {
+  const th = {
+    padding: "12px",
     textAlign: "left",
-    padding: "11px 12px",
-    backgroundColor: "#f1f5f9",
-    borderBottom: "2px solid #e2e8f0",
+    background: "#f1f5f9",
     fontSize: "13px",
-    color: "#334155",
+    whiteSpace: "nowrap",
   };
 
-  const tdStyle = {
-    padding: "11px 12px",
+  const td = {
+    padding: "12px",
     borderBottom: "1px solid #e2e8f0",
     fontSize: "14px",
-    verticalAlign: "top",
+    verticalAlign: "middle",
   };
 
-  const isErrorStatus =
-    statusMsg.toLowerCase().includes("error") ||
-    statusMsg.toLowerCase().includes("cannot") ||
-    statusMsg.toLowerCase().includes("failed");
+  const navItems = [
+    { id: "sales", title: "Sales Zone", color: "#16a34a" },
+    { id: "product", title: "Products", color: "#2563eb" },
+    { id: "stock", title: "Stock & Helper", color: "#ea580c" },
+    { id: "image", title: "Product Photos", color: "#7c3aed" },
+  ];
+
+  // ---------------- UI ----------------
 
   return (
-    <div style={pageStyle}>
-      <div style={containerStyle}>
-        {/* Top Brand Header */}
-        <div style={headerCardStyle}>
-          <div>
-            <h1 style={{ margin: 0, fontSize: "24px", letterSpacing: "-0.3px" }}>
-              Shop UAE App
-            </h1>
-            <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#cbd5e1" }}>
-              Sales, Products, Helper Stock & Photo Storage
-            </p>
-          </div>
-          <div
-            style={{
-              backgroundColor: "rgba(255,255,255,0.12)",
-              padding: "8px 14px",
-              borderRadius: "999px",
-              fontSize: "13px",
-              fontWeight: "700",
-            }}
-          >
-            Products: {products.length} | Sales: {sales.length}
-          </div>
-        </div>
+    <div style={page}>
+      <div style={container}>
 
-        {/* Stock Summary Bar */}
-        <div
+        {/* HEADER */}
+
+        <header
           style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(3, 1fr)",
-            gap: "10px",
+            background: "linear-gradient(135deg,#0f172a,#334155)",
+            color: "#fff",
+            padding: "22px",
+            borderRadius: "16px",
             marginBottom: "16px",
           }}
         >
           <div
             style={{
-              backgroundColor: "#eff6ff",
-              border: "1px solid #bfdbfe",
-              padding: "12px 14px",
-              borderRadius: "14px",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "12px",
             }}
           >
-            <div style={{ fontSize: "12px", fontWeight: "700", color: "#1d4ed8" }}>
-              Received Stock
+            <div>
+              <h1 style={{ margin: 0, fontSize: "25px" }}>
+                Shop UAE App
+              </h1>
+              <p style={{ marginBottom: 0, color: "#cbd5e1" }}>
+                Sales, Products, Stock & Photo Management
+              </p>
             </div>
-            <div style={{ fontSize: "20px", fontWeight: "800", marginTop: "2px" }}>
-              {totalReceived} pcs
-            </div>
+
+            <button
+              type="button"
+              onClick={refreshAll}
+              disabled={loading}
+              style={{ ...button, background: "#475569" }}
+            >
+              {loading ? "Loading..." : "↻ Refresh All"}
+            </button>
           </div>
+        </header>
 
-          <div
-            style={{
-              backgroundColor: "#fef2f2",
-              border: "1px solid #fecaca",
-              padding: "12px 14px",
-              borderRadius: "14px",
-            }}
-          >
-            <div style={{ fontSize: "12px", fontWeight: "700", color: "#b91c1c" }}>
-              Sold Stock
-            </div>
-            <div style={{ fontSize: "20px", fontWeight: "800", marginTop: "2px" }}>
-              {totalSold} pcs
-            </div>
-          </div>
+        {/* SUMMARY */}
 
-          <div
-            style={{
-              backgroundColor: "#f0fdf4",
-              border: "1px solid #bbf7d0",
-              padding: "12px 14px",
-              borderRadius: "14px",
-            }}
-          >
-            <div style={{ fontSize: "12px", fontWeight: "700", color: "#15803d" }}>
-              Available Stock
-            </div>
-            <div style={{ fontSize: "20px", fontWeight: "800", marginTop: "2px" }}>
-              {totalAvailable} pcs
-            </div>
-          </div>
-        </div>
-
-        {/* Navigation Tabs */}
-        <div style={navGridStyle}>
-          <button
-            type="button"
-            onClick={() => setActiveTab("sales")}
-            style={{
-              ...navBtnBase,
-              backgroundColor: "#16a34a",
-              outline: activeTab === "sales" ? "4px solid #86efac" : "none",
-            }}
-          >
-            Sales Zone
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("product")}
-            style={{
-              ...navBtnBase,
-              backgroundColor: "#2563eb",
-              outline: activeTab === "product" ? "4px solid #93c5fd" : "none",
-            }}
-          >
-            Products & Edit/Delete
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("stock")}
-            style={{
-              ...navBtnBase,
-              backgroundColor: "#ea580c",
-              outline: activeTab === "stock" ? "4px solid #fdba74" : "none",
-            }}
-          >
-            Stock & Helper
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab("image")}
-            style={{
-              ...navBtnBase,
-              backgroundColor: "#7c3aed",
-              outline: activeTab === "image" ? "4px solid #ddd6fe" : "none",
-            }}
-          >
-            Send & Store Photo
-          </button>
-        </div>
-
-        {/* Status Banner */}
         <div
           style={{
-            padding: "12px 16px",
-            borderRadius: "14px",
-            backgroundColor: isErrorStatus ? "#fef2f2" : "#ffffff",
-            border: isErrorStatus ? "1px solid #fecaca" : "1px solid #e2e8f0",
-            color: isErrorStatus ? "#b91c1c" : "#0f172a",
-            fontWeight: "700",
-            fontSize: "14px",
-            marginBottom: "18px",
-            boxShadow: "0 4px 12px rgba(15, 23, 42, 0.04)",
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit,minmax(145px,1fr))",
+            gap: "10px",
+            marginBottom: "16px",
           }}
         >
-          Status: {loading ? "Loading..." : statusMsg}
+          {[
+            {
+              title: "Products",
+              value: products.length,
+              color: "#2563eb",
+            },
+            {
+              title: "Received Stock",
+              value: totalReceived,
+              color: "#0d9488",
+            },
+            {
+              title: "Sold Stock",
+              value: totalSold,
+              color: "#dc2626",
+            },
+            {
+              title: "Available Stock",
+              value: totalAvailable,
+              color: "#16a34a",
+            },
+            {
+              title: "Total Sales",
+              value: sales.length,
+              color: "#7c3aed",
+            },
+          ].map((item) => (
+            <div
+              key={item.title}
+              style={{
+                background: "#fff",
+                border: "1px solid #e2e8f0",
+                borderRadius: "13px",
+                padding: "15px",
+              }}
+            >
+              <div style={{ color: item.color, fontWeight: "700", fontSize: "13px" }}>
+                {item.title}
+              </div>
+              <div style={{ fontSize: "23px", fontWeight: "800", marginTop: "5px" }}>
+                {item.value}
+              </div>
+            </div>
+          ))}
         </div>
 
-        {/* Tab 1: Sales Zone */}
+        {/* NAVIGATION */}
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit,minmax(145px,1fr))",
+            gap: "9px",
+            marginBottom: "16px",
+          }}
+        >
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              style={{
+                ...button,
+                background: item.color,
+                outline:
+                  activeTab === item.id
+                    ? "3px solid #94a3b8"
+                    : "none",
+              }}
+            >
+              {item.title}
+            </button>
+          ))}
+        </div>
+
+        {/* STATUS */}
+
+        <div
+          style={{
+            padding: "13px",
+            marginBottom: "16px",
+            borderRadius: "10px",
+            background: errorStatus ? "#fef2f2" : "#fff",
+            border: `1px solid ${errorStatus ? "#fecaca" : "#e2e8f0"}`,
+            color: errorStatus ? "#b91c1c" : "#334155",
+            fontWeight: "700",
+            fontSize: "14px",
+          }}
+        >
+          {loading ? "Please wait..." : statusMsg}
+        </div>
+
+        {/* ================= SALES ================= */}
+
         {activeTab === "sales" && (
-          <div style={cardStyle}>
-            <h2 style={{ marginTop: 0, color: "#15803d", fontSize: "20px" }}>
-              Sales Zone
+          <section style={card}>
+            <h2 style={{ color: "#15803d", marginTop: 0 }}>
+              Create New Sale
             </h2>
+
             <form onSubmit={handleCreateSale}>
-              <label style={labelStyle}>Invoice Number</label>
+              <label style={label}>Invoice Number</label>
               <input
-                style={inputStyle}
+                style={input}
                 value={invoiceNumber}
                 onChange={(e) => setInvoiceNumber(e.target.value)}
                 required
               />
 
-              <label style={labelStyle}>Salesman ID</label>
+              <label style={label}>Customer Name</label>
               <input
-                type="number"
-                style={inputStyle}
-                value={salesmanId}
-                onChange={(e) => setSalesmanId(e.target.value)}
-                required
-              />
-
-              <label style={labelStyle}>Customer Name</label>
-              <input
-                style={inputStyle}
+                style={input}
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
                 required
               />
 
-              <label style={labelStyle}>Payment Method</label>
+              <label style={label}>Salesman / Staff Name</label>
+              <input
+                style={input}
+                value={salesmanName}
+                onChange={(e) => setSalesmanName(e.target.value)}
+              />
+
+              <label style={label}>Payment Method</label>
               <select
-                style={inputStyle}
+                style={input}
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value)}
               >
@@ -712,211 +897,252 @@ export default function App() {
                 <option value="transfer">Bank Transfer</option>
               </select>
 
-              <label style={labelStyle}>Product ID</label>
-              <input
-                type="number"
-                style={inputStyle}
+              <label style={label}>Select Product</label>
+              <select
+                style={input}
                 value={productId}
                 onChange={(e) => setProductId(e.target.value)}
                 required
-              />
+              >
+                <option value="">Choose Product</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} | ID: {p.id} | Stock: {stockOf(p)}
+                  </option>
+                ))}
+              </select>
 
-              <label style={labelStyle}>Quantity</label>
+              {selectedProduct && (
+                <div
+                  style={{
+                    padding: "12px",
+                    background: "#f0fdf4",
+                    borderRadius: "9px",
+                    marginBottom: "14px",
+                  }}
+                >
+                  Available Stock: <strong>{stockOf(selectedProduct)}</strong>
+                  {" | "}
+                  Selling Price: <strong>{money(selectedProduct.selling_price ?? selectedProduct.price)}</strong>
+                </div>
+              )}
+
+              <label style={label}>Quantity</label>
               <input
                 type="number"
-                style={inputStyle}
+                min="1"
+                step="1"
+                style={input}
                 value={quantity}
                 onChange={(e) => setQuantity(e.target.value)}
                 required
               />
 
               <button
-                type="submit"
-                style={{ ...primaryActionBtn, backgroundColor: "#16a34a" }}
+                disabled={loading || products.length === 0}
+                style={{ ...primaryButton, background: "#16a34a" }}
               >
                 Save Sale
               </button>
             </form>
 
-            <h3 style={{ marginTop: "26px", marginBottom: "12px" }}>
+            <h3 style={{ marginTop: "28px" }}>
               Recent Sales ({sales.length})
             </h3>
+
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr>
-                    <th style={thStyle}>Invoice</th>
-                    <th style={thStyle}>Customer</th>
-                    <th style={thStyle}>Payment</th>
-                    <th style={thStyle}>Total</th>
+                    <th style={th}>Invoice</th>
+                    <th style={th}>Customer</th>
+                    <th style={th}>Payment</th>
+                    <th style={th}>Total</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sales.map((s) => (
                     <tr key={s.id}>
-                      <td style={tdStyle}>
-                        <strong>{s.invoice_number}</strong>
-                      </td>
-                      <td style={tdStyle}>{s.customer_name || "-"}</td>
-                      <td style={tdStyle}>{s.payment_method}</td>
-                      <td style={{ ...tdStyle, fontWeight: "700", color: "#15803d" }}>
-                        {s.total_amount}
-                      </td>
+                      <td style={td}>{s.invoice_number || "-"}</td>
+                      <td style={td}>{s.customer_name || "-"}</td>
+                      <td style={td}>{s.payment_method || "-"}</td>
+                      <td style={td}>{money(s.total ?? s.total_amount)}</td>
                     </tr>
                   ))}
+
+                  {sales.length === 0 && (
+                    <tr>
+                      <td style={td} colSpan="4">
+                        No sales found.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
         )}
 
-        {/* Tab 2: Add / Edit / Delete Products */}
+        {/* ================= PRODUCTS ================= */}
+
         {activeTab === "product" && (
-          <div style={cardStyle}>
-            <h2 style={{ marginTop: 0, color: "#1d4ed8", fontSize: "20px" }}>
-              Add Product
+          <section style={card}>
+            <h2 style={{ color: "#2563eb", marginTop: 0 }}>
+              Add New Product
             </h2>
+
             <form onSubmit={handleAddProduct}>
-              <label style={labelStyle}>SKU</label>
+              <label style={label}>SKU</label>
               <input
-                style={inputStyle}
-                placeholder="e.g. SHIRT-300"
+                style={input}
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
-                required
+                placeholder="e.g. SHIRT-300"
               />
 
-              <label style={labelStyle}>Product Name</label>
+              <label style={label}>Product Name</label>
               <input
-                style={inputStyle}
-                placeholder="e.g. Cotton Shirt"
+                style={input}
                 value={productName}
                 onChange={(e) => setProductName(e.target.value)}
+                placeholder="Product name"
                 required
               />
 
-              <label style={labelStyle}>Description (Optional)</label>
+              <label style={label}>Description</label>
               <input
-                style={inputStyle}
-                placeholder="e.g. Slim fit navy"
+                style={input}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
+                placeholder="Description"
               />
 
-              <label style={labelStyle}>Purchase Price</label>
+              <label style={label}>Purchase Price</label>
               <input
                 type="number"
+                min="0"
                 step="0.01"
-                style={inputStyle}
+                style={input}
                 value={purchasePrice}
                 onChange={(e) => setPurchasePrice(e.target.value)}
                 required
               />
 
-              <label style={labelStyle}>Selling Price</label>
+              <label style={label}>Selling Price</label>
               <input
                 type="number"
+                min="0"
                 step="0.01"
-                style={inputStyle}
-                placeholder="e.g. 300"
+                style={input}
                 value={sellingPrice}
                 onChange={(e) => setSellingPrice(e.target.value)}
                 required
               />
 
-              <label style={labelStyle}>Opening Stock</label>
+              <label style={label}>Opening Stock</label>
               <input
                 type="number"
-                style={inputStyle}
+                min="0"
+                step="1"
+                style={input}
                 value={openingStock}
                 onChange={(e) => setOpeningStock(e.target.value)}
                 required
               />
 
               <button
-                type="submit"
-                style={{ ...primaryActionBtn, backgroundColor: "#2563eb" }}
+                disabled={loading}
+                style={{ ...primaryButton, background: "#2563eb" }}
               >
                 Save Product
               </button>
             </form>
 
+            {/* EDIT FORM */}
+
             {editingId !== null && (
               <div
                 style={{
-                  marginTop: "24px",
+                  marginTop: "25px",
                   padding: "18px",
                   border: "2px solid #2563eb",
-                  borderRadius: "14px",
-                  backgroundColor: "#eff6ff",
+                  borderRadius: "12px",
+                  background: "#eff6ff",
                 }}
               >
-                <h3 style={{ marginTop: 0, color: "#1d4ed8" }}>
+                <h3 style={{ marginTop: 0 }}>
                   Edit Product #{editingId}
                 </h3>
-                <form onSubmit={(e) => handleUpdateProduct(e, editingId)}>
-                  <label style={labelStyle}>SKU</label>
+
+                <form onSubmit={handleUpdateProduct}>
+                  <label style={label}>SKU</label>
                   <input
-                    style={inputStyle}
+                    style={input}
                     value={editSku}
                     onChange={(e) => setEditSku(e.target.value)}
                     required
                   />
 
-                  <label style={labelStyle}>Product Name</label>
+                  <label style={label}>Product Name</label>
                   <input
-                    style={inputStyle}
+                    style={input}
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}
                     required
                   />
 
-                  <label style={labelStyle}>Description</label>
+                  <label style={label}>Description</label>
                   <input
-                    style={inputStyle}
+                    style={input}
                     value={editDescription}
                     onChange={(e) => setEditDescription(e.target.value)}
                   />
 
-                  <label style={labelStyle}>Purchase Price</label>
+                  <label style={label}>Purchase Price</label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
-                    style={inputStyle}
+                    style={input}
                     value={editPurchasePrice}
                     onChange={(e) => setEditPurchasePrice(e.target.value)}
                     required
                   />
 
-                  <label style={labelStyle}>Selling Price</label>
+                  <label style={label}>Selling Price</label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
-                    style={inputStyle}
+                    style={input}
                     value={editSellingPrice}
                     onChange={(e) => setEditSellingPrice(e.target.value)}
                     required
                   />
 
-                  <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                  <label style={label}>Current Stock</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    style={input}
+                    value={editStock}
+                    onChange={(e) => setEditStock(e.target.value)}
+                    required
+                  />
+
+                  <div style={{ display: "flex", gap: "10px" }}>
                     <button
-                      type="submit"
-                      style={{
-                        ...smallBtnStyle,
-                        backgroundColor: "#16a34a",
-                        padding: "12px 18px",
-                      }}
+                      disabled={loading}
+                      style={{ ...button, background: "#16a34a" }}
                     >
                       Update Product
                     </button>
+
                     <button
                       type="button"
                       onClick={cancelEditProduct}
-                      style={{
-                        ...smallBtnStyle,
-                        backgroundColor: "#64748b",
-                        padding: "12px 18px",
-                      }}
+                      style={{ ...button, background: "#64748b" }}
                     >
                       Cancel
                     </button>
@@ -925,66 +1151,83 @@ export default function App() {
               </div>
             )}
 
-            <h3 style={{ marginTop: "26px", marginBottom: "12px" }}>
+            {/* PRODUCT LIST */}
+
+            <h3 style={{ marginTop: "28px" }}>
               Saved Products ({products.length})
             </h3>
+
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr>
-                    <th style={thStyle}>ID</th>
-                    <th style={thStyle}>SKU</th>
-                    <th style={thStyle}>Name</th>
-                    <th style={thStyle}>Cost</th>
-                    <th style={thStyle}>Sell</th>
-                    <th style={thStyle}>Received</th>
-                    <th style={thStyle}>Sold</th>
-                    <th style={thStyle}>Stock</th>
-                    <th style={thStyle}>Actions</th>
+                    <th style={th}>Photo</th>
+                    <th style={th}>ID</th>
+                    <th style={th}>SKU</th>
+                    <th style={th}>Product</th>
+                    <th style={th}>Cost</th>
+                    <th style={th}>Sell</th>
+                    <th style={th}>Received</th>
+                    <th style={th}>Sold</th>
+                    <th style={th}>Stock</th>
+                    <th style={th}>Actions</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {products.map((p) => (
                     <tr key={p.id}>
-                      <td style={tdStyle}>{p.id}</td>
-                      <td style={tdStyle}>
-                        <span
-                          style={{
-                            backgroundColor: "#f1f5f9",
-                            padding: "3px 8px",
-                            borderRadius: "6px",
-                            fontWeight: "600",
-                          }}
-                        >
-                          {p.sku}
-                        </span>
+                      <td style={td}>
+                        {p.image_url ? (
+                          <img
+                            src={imageUrl(p.image_url)}
+                            alt={p.name}
+                            style={{
+                              width: "48px",
+                              height: "48px",
+                              objectFit: "cover",
+                              borderRadius: "7px",
+                            }}
+                          />
+                        ) : (
+                          "No photo"
+                        )}
                       </td>
-                      <td style={tdStyle}>
+
+                      <td style={td}>{p.id}</td>
+                      <td style={td}>{p.sku}</td>
+                      <td style={td}>
                         <strong>{p.name}</strong>
-                        {p.description ? (
-                          <div style={{ fontSize: "12px", color: "#64748b" }}>
+                        {p.description && (
+                          <div style={{ color: "#64748b", fontSize: "12px" }}>
                             {p.description}
                           </div>
-                        ) : null}
+                        )}
                       </td>
-                      <td style={tdStyle}>{p.purchase_price}</td>
-                      <td style={tdStyle}>{p.selling_price}</td>
-                      <td style={tdStyle}>{p.received_qty ?? p.stock_quantity}</td>
-                      <td style={tdStyle}>{p.sold_qty ?? 0}</td>
-                      <td style={{ ...tdStyle, fontWeight: "700" }}>{p.stock_quantity}</td>
-                      <td style={tdStyle}>
-                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      <td style={td}>{money(p.purchase_price)}</td>
+                      <td style={td}>
+                        {money(p.selling_price ?? p.price)}
+                      </td>
+                      <td style={td}>{p.received_qty ?? 0}</td>
+                      <td style={td}>{p.sold_qty ?? 0}</td>
+                      <td style={td}>
+                        <strong>{stockOf(p)}</strong>
+                      </td>
+
+                      <td style={td}>
+                        <div style={{ display: "flex", gap: "5px", flexWrap: "wrap" }}>
                           <button
                             type="button"
                             onClick={() => startEditProduct(p)}
-                            style={{ ...smallBtnStyle, backgroundColor: "#0284c7" }}
+                            style={{ ...button, background: "#0284c7", padding: "8px" }}
                           >
                             Edit
                           </button>
+
                           <button
                             type="button"
-                            onClick={() => handleDeleteProduct(p.id, p.name)}
-                            style={{ ...smallBtnStyle, backgroundColor: "#dc2626" }}
+                            onClick={() => handleDeleteProduct(p)}
+                            style={{ ...button, background: "#dc2626", padding: "8px" }}
                           >
                             Delete
                           </button>
@@ -992,269 +1235,277 @@ export default function App() {
                       </td>
                     </tr>
                   ))}
+
+                  {products.length === 0 && (
+                    <tr>
+                      <td style={td} colSpan="10">
+                        No products found.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
         )}
 
-        {/* Tab 3: Stock & Helper */}
+        {/* ================= STOCK ================= */}
+
         {activeTab === "stock" && (
-          <div style={cardStyle}>
-            <h2 style={{ marginTop: 0, color: "#c2410c", fontSize: "20px" }}>
-              Helper Stock Update
+          <section style={card}>
+            <h2 style={{ color: "#c2410c", marginTop: 0 }}>
+              Helper Stock Management
             </h2>
-            <form onSubmit={handleHelperStockAdjust} style={{ marginBottom: "26px" }}>
-              <label style={labelStyle}>Product ID</label>
-              <input
-                type="number"
-                style={inputStyle}
+
+            <form onSubmit={handleHelperStockAdjust}>
+              <label style={label}>Select Product</label>
+              <select
+                style={input}
                 value={helperProductId}
                 onChange={(e) => setHelperProductId(e.target.value)}
                 required
+              >
+                <option value="">Choose Product</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} | Stock: {stockOf(p)}
+                  </option>
+                ))}
+              </select>
+
+              <label style={label}>Helper Name</label>
+              <input
+                style={input}
+                value={helperName}
+                onChange={(e) => setHelperName(e.target.value)}
+                required
               />
 
-              <label style={labelStyle}>Helper / User ID</label>
+              <label style={label}>Quantity Change (+ Add / - Reduce)</label>
               <input
                 type="number"
-                style={inputStyle}
-                value={helperUserId}
-                onChange={(e) => setHelperUserId(e.target.value)}
-              />
-
-              <label style={labelStyle}>Quantity Change (+ add, - reduce)</label>
-              <input
-                type="number"
-                style={inputStyle}
-                placeholder="e.g. 5 or -2"
+                step="1"
+                style={input}
                 value={helperQtyChange}
                 onChange={(e) => setHelperQtyChange(e.target.value)}
                 required
               />
 
-              <label style={labelStyle}>Helper Note</label>
+              <label style={label}>Note</label>
               <input
-                style={inputStyle}
+                style={input}
                 value={helperNote}
                 onChange={(e) => setHelperNote(e.target.value)}
+                placeholder="Stock update note"
               />
 
               <button
-                type="submit"
-                style={{ ...primaryActionBtn, backgroundColor: "#ea580c" }}
+                disabled={loading || products.length === 0}
+                style={{ ...primaryButton, background: "#ea580c" }}
               >
-                Save Helper Stock Update
+                Save Stock Update
               </button>
             </form>
 
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "10px",
-                marginBottom: "12px",
-              }}
-            >
-              <h3 style={{ margin: 0, color: "#c2410c" }}>
-                Stock & History ({movements.length})
-              </h3>
-              <button
-                type="button"
-                onClick={loadMovements}
-                style={{ ...smallBtnStyle, backgroundColor: "#ea580c", padding: "10px 14px" }}
-              >
-                Refresh Stock
-              </button>
-            </div>
+            <h3 style={{ marginTop: "28px" }}>
+              Stock History ({movements.length})
+            </h3>
 
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse" }}>
                 <thead>
                   <tr>
-                    <th style={thStyle}>ID</th>
-                    <th style={thStyle}>Product ID</th>
-                    <th style={thStyle}>Type</th>
-                    <th style={thStyle}>Change</th>
-                    <th style={thStyle}>Balance After</th>
-                    <th style={thStyle}>Note</th>
+                    <th style={th}>ID</th>
+                    <th style={th}>Product</th>
+                    <th style={th}>Type</th>
+                    <th style={th}>Change</th>
+                    <th style={th}>Balance</th>
+                    <th style={th}>Helper</th>
+                    <th style={th}>Note</th>
                   </tr>
                 </thead>
+
                 <tbody>
                   {movements.map((m) => (
                     <tr key={m.id}>
-                      <td style={tdStyle}>{m.id}</td>
-                      <td style={tdStyle}>{m.product_id}</td>
-                      <td style={tdStyle}>{m.movement_type}</td>
+                      <td style={td}>{m.id}</td>
+                      <td style={td}>
+                        {m.product_name || `#${m.product_id}`}
+                      </td>
+                      <td style={td}>{m.movement_type}</td>
                       <td
                         style={{
-                          ...tdStyle,
+                          ...td,
                           fontWeight: "700",
-                          color: Number(m.quantity_change) < 0 ? "#dc2626" : "#16a34a",
+                          color: Number(m.quantity_change) < 0
+                            ? "#dc2626"
+                            : "#16a34a",
                         }}
                       >
                         {Number(m.quantity_change) > 0
                           ? `+${m.quantity_change}`
                           : m.quantity_change}
                       </td>
-                      <td style={tdStyle}>{m.balance_after}</td>
-                      <td style={tdStyle}>{m.note || "-"}</td>
+                      <td style={td}>{m.balance_after}</td>
+                      <td style={td}>{m.helper_name || "-"}</td>
+                      <td style={td}>{m.note || "-"}</td>
                     </tr>
                   ))}
+
+                  {movements.length === 0 && (
+                    <tr>
+                      <td style={td} colSpan="7">
+                        No stock history found.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
-          </div>
+
+            <button
+              type="button"
+              onClick={loadMovements}
+              disabled={loading}
+              style={{
+                ...button,
+                background: "#ea580c",
+                marginTop: "14px",
+              }}
+            >
+              Refresh Stock History
+            </button>
+          </section>
         )}
 
-        {/* Tab 4: Send & Store Photos */}
+        {/* ================= PRODUCT PHOTOS ================= */}
+
         {activeTab === "image" && (
-          <div style={cardStyle}>
-            <h2 style={{ marginTop: 0, color: "#6d28d9", fontSize: "20px" }}>
-              Send & Store Product Photo
+          <section style={card}>
+            <h2 style={{ color: "#6d28d9", marginTop: 0 }}>
+              Product Photo Management
             </h2>
+
             <form onSubmit={handleUploadImage}>
-              <label style={labelStyle}>Product ID</label>
-              <input
-                type="number"
-                style={inputStyle}
+              <label style={label}>Select Product</label>
+              <select
+                style={input}
                 value={imageProductId}
-                onChange={(e) => {
-                  setImageProductId(e.target.value);
-                  loadProductImages(e.target.value);
-                }}
+                onChange={(e) => setImageProductId(e.target.value)}
                 required
-              />
+              >
+                <option value="">Choose Product</option>
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} | ID: {p.id}
+                  </option>
+                ))}
+              </select>
 
-              <label style={labelStyle}>Uploaded By User ID (Optional)</label>
+              <label style={label}>Select or Capture Photo</label>
               <input
-                type="number"
-                style={inputStyle}
-                value={uploadedBy}
-                onChange={(e) => setUploadedBy(e.target.value)}
-              />
-
-              <label style={labelStyle}>Select or Capture Photo</label>
-              <input
+                id="product-photo-input"
                 type="file"
                 accept="image/*"
-                style={inputStyle}
+                capture="environment"
+                style={input}
                 onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
                 required
               />
 
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  marginBottom: "16px",
-                  fontWeight: "700",
-                  fontSize: "14px",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={isPrimaryImage}
-                  onChange={(e) => setIsPrimaryImage(e.target.checked)}
-                />
-                Set as Primary Photo
-              </label>
+              {selectedFile && (
+                <p style={{ fontSize: "13px", color: "#64748b" }}>
+                  Selected: {selectedFile.name}
+                </p>
+              )}
 
               <button
-                type="submit"
-                style={{ ...primaryActionBtn, backgroundColor: "#7c3aed" }}
+                disabled={loading || isUploading || !selectedFile || !imageProductId}
+                style={{ ...primaryButton, background: "#7c3aed" }}
               >
-                Send & Save Photo
+                {isUploading ? "Uploading..." : "Upload & Save Photo"}
               </button>
             </form>
 
-            {/* Stored / Uploaded Photos Gallery */}
-            <div style={{ marginTop: "28px" }}>
-              <h3 style={{ marginBottom: "14px", color: "#4c1d95" }}>
-                Stored Photos ({uploadedPhotos.length})
-              </h3>
+            <h3 style={{ marginTop: "28px" }}>
+              Saved Product Photos
+            </h3>
 
-              {uploadedPhotos.length === 0 ? (
-                <p style={{ color: "#64748b", fontSize: "14px" }}>
-                  No photos uploaded yet in this session. Select a photo above and click "Send & Save Photo".
-                </p>
-              ) : (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))",
-                    gap: "14px",
-                  }}
-                >
-                  {uploadedPhotos.map((photo) => (
-                    <div
-                      key={photo.id}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill,minmax(180px,1fr))",
+                gap: "14px",
+              }}
+            >
+              {products
+                .filter((p) => p.image_url)
+                .map((p) => (
+                  <div
+                    key={p.id}
+                    style={{
+                      border: "1px solid #e2e8f0",
+                      padding: "10px",
+                      borderRadius: "12px",
+                      background: "#f8fafc",
+                    }}
+                  >
+                    <img
+                      src={imageUrl(p.image_url)}
+                      alt={p.name}
                       style={{
-                        border: "1px solid #e2e8f0",
-                        borderRadius: "14px",
-                        padding: "10px",
-                        backgroundColor: "#f8fafc",
+                        width: "100%",
+                        height: "150px",
+                        objectFit: "cover",
+                        borderRadius: "8px",
+                      }}
+                    />
+
+                    <div style={{ fontWeight: "700", marginTop: "10px" }}>
+                      {p.name}
+                    </div>
+
+                    <div style={{ fontSize: "12px", color: "#64748b" }}>
+                      Product ID: {p.id}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() => handleRemovePhoto(p)}
+                      style={{
+                        ...button,
+                        background: "#dc2626",
+                        width: "100%",
+                        marginTop: "10px",
                       }}
                     >
-                      <img
-                        src={photo.fullUrl}
-                        alt={`Product ${photo.product_id}`}
-                        style={{
-                          width: "100%",
-                          height: "140px",
-                          objectFit: "cover",
-                          borderRadius: "10px",
-                          marginBottom: "8px",
-                        }}
-                      />
-                      <div style={{ fontSize: "13px", fontWeight: "700" }}>
-                        Product #{photo.product_id}
-                        {photo.is_primary ? (
-                          <span
-                            style={{
-                              marginLeft: "6px",
-                              backgroundColor: "#ede9fe",
-                              color: "#6d28d9",
-                              padding: "2px 7px",
-                              borderRadius: "6px",
-                              fontSize: "11px",
-                            }}
-                          >
-                            Primary
-                          </span>
-                        ) : null}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: "12px",
-                          color: "#64748b",
-                          marginTop: "2px",
-                          wordBreak: "break-all",
-                        }}
-                      >
-                        {photo.image_url}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removePhotoFromView(photo.id)}
-                        style={{
-                          ...smallBtnStyle,
-                          backgroundColor: "#ef4444",
-                          marginTop: "8px",
-                          width: "100%",
-                        }}
-                      >
-                        Hide from List
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+                      Remove Photo
+                    </button>
+                  </div>
+                ))}
             </div>
-          </div>
+
+            {products.filter((p) => p.image_url).length === 0 && (
+              <p style={{ color: "#64748b" }}>
+                No product photos saved yet.
+              </p>
+            )}
+          </section>
         )}
+
+        {/* FOOTER */}
+
+        <footer
+          style={{
+            textAlign: "center",
+            padding: "18px",
+            color: "#64748b",
+            fontSize: "12px",
+          }}
+        >
+          Shop UAE App | Backend: {API_BASE}
+        </footer>
       </div>
     </div>
   );
